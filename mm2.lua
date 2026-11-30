@@ -1,3 +1,4 @@
+local TweenService = game:GetService("TweenService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -6,64 +7,6 @@ local UIS = game:GetService("UserInputService")
 
 local Player = Players.LocalPlayer
 local PlayerGui = Player:WaitForChild("PlayerGui")
-
-local function Lerp(a, b, t)
-	return a + ((b - a) * t)
-end
-
-local function LerpColor(c1, c2, t)
-	return c1:Lerp(c2, t)
-end
-
-local function LerpUDim2(u1, u2, t)
-	return UDim2.new(
-		Lerp(u1.X.Scale, u2.X.Scale, t),
-		math.floor(Lerp(u1.X.Offset, u2.X.Offset, t) + 0.5),
-		Lerp(u1.Y.Scale, u2.Y.Scale, t),
-		math.floor(Lerp(u1.Y.Offset, u2.Y.Offset, t) + 0.5)
-	)
-end
-
-local function AnimateProperty(obj, prop, targetValue, duration, easingStyle)
-	if not obj or not obj.Parent then return end
-	if not duration or duration <= 0 then
-		obj[prop] = targetValue
-		return
-	end
-
-	local startValue = obj[prop]
-	task.spawn(function()
-		local elapsed = 0
-		while elapsed < duration and obj and obj.Parent do
-			local dt = RunService.RenderStepped:Wait()
-			elapsed = elapsed + dt
-			local alpha = math.clamp(elapsed / duration, 0, 1)
-
-			if easingStyle == "BackOut" then
-				local s = 1.70158
-				local inv = alpha - 1
-				alpha = 1 + ((s + 1) * (inv ^ 3)) + (s * (inv ^ 2))
-			elseif easingStyle == "QuartOut" then
-				local inv = alpha - 1
-				alpha = 1 - (inv ^ 4)
-			end
-
-			if typeof(targetValue) == "UDim2" then
-				obj[prop] = LerpUDim2(startValue, targetValue, alpha)
-			elseif typeof(targetValue) == "Color3" then
-				obj[prop] = LerpColor(startValue, targetValue, alpha)
-			elseif type(targetValue) == "number" then
-				obj[prop] = Lerp(startValue, targetValue, alpha)
-			else
-				obj[prop] = targetValue
-			end
-		end
-
-		if obj and obj.Parent then
-			obj[prop] = targetValue
-		end
-	end)
-end
 
 local LoadingGui = Instance.new("ScreenGui")
 LoadingGui.Name = "MM2LoadingScreen"
@@ -116,32 +59,32 @@ Fill.Parent = Track
 local FillCorner = Instance.new("UICorner", Fill)
 FillCorner.CornerRadius = UDim.new(1, 0)
 
-do
-	local loadDuration = 2
-	local loadElapsed = 0
-	while loadElapsed < loadDuration do
-		local dt = RunService.RenderStepped:Wait()
-		loadElapsed = loadElapsed + dt
-		local progress = math.clamp(loadElapsed / loadDuration, 0, 1)
-		local widthScale = Lerp(0.01, 1, progress)
-		Fill.Size = UDim2.new(widthScale, 0, 1, 0)
-		local pct = math.clamp(math.floor(Lerp(1, 100, progress)), 1, 100)
-		Percent.Text = pct .. "%"
-	end
-	Fill.Size = UDim2.new(1, 0, 1, 0)
-	Percent.Text = "100%"
-end
+local FillTween = TweenService:Create(
+	Fill,
+	TweenInfo.new(2, Enum.EasingStyle.Linear),
+	{Size = UDim2.new(1, 0, 1, 0)}
+)
 
-do
-	local fadeDuration = 0.25
-	local fadeElapsed = 0
-	while fadeElapsed < fadeDuration do
-		local dt = RunService.RenderStepped:Wait()
-		fadeElapsed = fadeElapsed + dt
-		Background.BackgroundTransparency = math.clamp(fadeElapsed / fadeDuration, 0, 1)
-	end
-end
+FillTween:Play()
 
+local percentThread = task.spawn(function()
+	for i = 1, 100 do
+		Percent.Text = i .. "%"
+		task.wait(0.02)
+	end
+end)
+
+FillTween.Completed:Wait()
+pcall(task.cancel, percentThread)
+
+local Fade = TweenService:Create(
+	Background,
+	TweenInfo.new(0.25),
+	{BackgroundTransparency = 1}
+)
+
+Fade:Play()
+Fade.Completed:Wait()
 LoadingGui:Destroy()
 
 local Old = PlayerGui:FindFirstChild("MM2UltimateUI")
@@ -326,6 +269,16 @@ local function RestoreJumpState(hum)
 			hum.JumpPower = DEFAULT_JUMP_POWER
 			hum.JumpHeight = DEFAULT_JUMP_HEIGHT
 		end)
+	end
+
+	local touchGui = PlayerGui:FindFirstChild("TouchGui")
+	if touchGui and touchGui:IsA("ScreenGui") then
+		touchGui.Enabled = true
+		local touchControlFrame = touchGui:FindFirstChild("TouchControlFrame")
+		local jumpButton = touchControlFrame and touchControlFrame:FindFirstChild("JumpButton")
+		if jumpButton and jumpButton:IsA("GuiButton") and not jumpButton.Visible then
+			jumpButton.Visible = true
+		end
 	end
 end
 
@@ -806,7 +759,9 @@ local function Toggle(parent, name, callback)
 	Connect(button.Activated, function()
 		enabled = not enabled
 		record.Enabled = enabled
-		AnimateProperty(knob, "Position", enabled and UDim2.new(1, -25, 0, 3) or UDim2.fromOffset(3, 3), 0.25, "BackOut")
+		TweenService:Create(knob, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+			Position = enabled and UDim2.new(1, -25, 0, 3) or UDim2.fromOffset(3, 3)
+		}):Play()
 		UpdateToggleAppearance(record)
 		if callback then callback(enabled) end
 	end)
@@ -897,8 +852,8 @@ do
 		local percent = math.clamp((x - sliderFrame.AbsolutePosition.X) / width, 0, 1)
 		local val = math.clamp(math.floor(MIN_FARM_SPEED + (percent * (MAX_FARM_SPEED - MIN_FARM_SPEED))), MIN_FARM_SPEED, MAX_FARM_SPEED)
 
-		AnimateProperty(FarmSpeedSliderFill, "Size", UDim2.new(percent, 0, 1, 0), 0.08)
-		AnimateProperty(knobFrame, "Position", UDim2.new(percent, 0, 0.5, 0), 0.08)
+		TweenService:Create(FarmSpeedSliderFill, TweenInfo.new(0.08), {Size = UDim2.new(percent, 0, 1, 0)}):Play()
+		TweenService:Create(knobFrame, TweenInfo.new(0.08), {Position = UDim2.new(percent, 0, 0.5, 0)}):Play()
 		sliderLabel.Text = "Farm Speed: " .. val
 		FarmingSettings.FarmSpeed = val
 	end
@@ -1089,7 +1044,9 @@ do
 		if open then RefreshTrollTargetList() end
 		local targetHeight = open and expandedHeight or baseHeight
 
-		AnimateProperty(TrollTargetContainer, "Size", UDim2.new(1, -6, 0, targetHeight), 0.3, "QuartOut")
+		TweenService:Create(TrollTargetContainer, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+			Size = UDim2.new(1, -6, 0, targetHeight)
+		}):Play()
 
 		UpdateHeaderText()
 		DelayTracked(0, function()
@@ -1150,8 +1107,8 @@ local function CreateTrollSpeedSlider(labelText, initialValue, onChanged)
 		local percent = math.clamp((x - sliderFrame.AbsolutePosition.X) / width, 0, 1)
 		local val = math.clamp(math.floor(MIN_SPEED + (percent * (MAX_SPEED - MIN_SPEED))), MIN_SPEED, MAX_SPEED)
 
-		AnimateProperty(fillFrame, "Size", UDim2.new(percent, 0, 1, 0), 0.08)
-		AnimateProperty(knobFrame, "Position", UDim2.new(percent, 0, 0.5, 0), 0.08)
+		TweenService:Create(fillFrame, TweenInfo.new(0.08), {Size = UDim2.new(percent, 0, 1, 0)}):Play()
+		TweenService:Create(knobFrame, TweenInfo.new(0.08), {Position = UDim2.new(percent, 0, 0.5, 0)}):Play()
 		sliderLabel.Text = labelText .. ": " .. val
 		if onChanged then
 			onChanged(val)
@@ -1282,8 +1239,8 @@ local function UpdateTransparency(x)
 	if width <= 0 then return end
 	local percent = math.clamp((x - Slider.AbsolutePosition.X) / width, 0, 1)
 	transparencyValue = math.floor(percent * 80)
-	AnimateProperty(SliderFill, "Size", UDim2.new(percent, 0, 1, 0), 0.08)
-	AnimateProperty(SliderKnob, "Position", UDim2.new(percent, 0, 0.5, 0), 0.08)
+	TweenService:Create(SliderFill, TweenInfo.new(0.08), {Size = UDim2.new(percent, 0, 1, 0)}):Play()
+	TweenService:Create(SliderKnob, TweenInfo.new(0.08), {Position = UDim2.new(percent, 0, 0.5, 0)}):Play()
 	TransparencyLabel.Text = "Window Transparency: " .. transparencyValue .. "%"
 	ApplyTransparency()
 end
@@ -1362,10 +1319,10 @@ local function Accordion(parent, title, callback)
 		Corner(button, 8)
 
 		Connect(button.MouseEnter, function()
-			AnimateProperty(button, "BackgroundColor3", Color3.fromRGB(60, 60, 70), 0.2)
+			TweenService:Create(button, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(60, 60, 70)}):Play()
 		end)
 		Connect(button.MouseLeave, function()
-			AnimateProperty(button, "BackgroundColor3", Color3.fromRGB(44, 44, 50), 0.2)
+			TweenService:Create(button, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(44, 44, 50)}):Play()
 		end)
 
 		Connect(button.Activated, function()
@@ -1377,7 +1334,9 @@ local function Accordion(parent, title, callback)
 		open = not open
 		local targetHeight = open and expandedHeight or baseHeight
 
-		AnimateProperty(container, "Size", UDim2.new(1, -6, 0, targetHeight), 0.3, "QuartOut")
+		TweenService:Create(container, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+			Size = UDim2.new(1, -6, 0, targetHeight)
+		}):Play()
 
 		head.Text = title .. (open and "     ▲" or "     ▼")
 		DelayTracked(0, function()
@@ -1453,13 +1412,13 @@ local function ShowPage(pageName)
 	Content.Position = UDim2.fromOffset(130, 0)
 	Content.Size = UDim2.new(1, -130, 1, 0)
 
-	AnimateProperty(FarmingTab, "BackgroundColor3", (pageName == "Farming") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
-	AnimateProperty(EspTab, "BackgroundColor3", (pageName == "ESP") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
-	AnimateProperty(SheriffTab, "BackgroundColor3", (pageName == "Sheriff") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
-	AnimateProperty(MurdererTab, "BackgroundColor3", (pageName == "Murderer") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
-	AnimateProperty(TrollTab, "BackgroundColor3", (pageName == "Troll") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
-	AnimateProperty(FlingTab, "BackgroundColor3", (pageName == "Fling") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
-	AnimateProperty(SpawnGodlyTab, "BackgroundColor3", (pageName == "SpawnGodly") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
+	TweenService:Create(FarmingTab, TweenInfo.new(0.2), {BackgroundColor3 = (pageName == "Farming") and Accent or Color3.fromRGB(28, 28, 34)}):Play()
+	TweenService:Create(EspTab, TweenInfo.new(0.2), {BackgroundColor3 = (pageName == "ESP") and Accent or Color3.fromRGB(28, 28, 34)}):Play()
+	TweenService:Create(SheriffTab, TweenInfo.new(0.2), {BackgroundColor3 = (pageName == "Sheriff") and Accent or Color3.fromRGB(28, 28, 34)}):Play()
+	TweenService:Create(MurdererTab, TweenInfo.new(0.2), {BackgroundColor3 = (pageName == "Murderer") and Accent or Color3.fromRGB(28, 28, 34)}):Play()
+	TweenService:Create(TrollTab, TweenInfo.new(0.2), {BackgroundColor3 = (pageName == "Troll") and Accent or Color3.fromRGB(28, 28, 34)}):Play()
+	TweenService:Create(FlingTab, TweenInfo.new(0.2), {BackgroundColor3 = (pageName == "Fling") and Accent or Color3.fromRGB(28, 28, 34)}):Play()
+	TweenService:Create(SpawnGodlyTab, TweenInfo.new(0.2), {BackgroundColor3 = (pageName == "SpawnGodly") and Accent or Color3.fromRGB(28, 28, 34)}):Play()
 end
 
 Connect(FarmingTab.Activated, function() ShowPage("Farming") end)
@@ -1485,13 +1444,17 @@ local function SetMinimized(state)
 	minimized = state
 	if minimized then
 		Body.Visible = true
-		AnimateProperty(Main, "Size", UDim2.fromOffset(480, 54), 0.35, "QuartOut")
+		TweenService:Create(Main, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+			Size = UDim2.fromOffset(480, 54)
+		}):Play()
 		DelayTracked(0.25, function()
 			if Alive and minimized then Body.Visible = false end
 		end)
 	else
 		Body.Visible = true
-		AnimateProperty(Main, "Size", UDim2.fromOffset(480, 390), 0.35, "QuartOut")
+		TweenService:Create(Main, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+			Size = UDim2.fromOffset(480, 390)
+		}):Play()
 	end
 end
 
@@ -1882,25 +1845,9 @@ local savedAnimateDisabled = nil
 local smilePhase = 0
 local evilPhase = 0
 
-local function BlockManualControl(hum)
-	if not hum then return end
-	CaptureJumpState(hum)
-	hum.PlatformStand = true
-	hum.AutoRotate = false
-	hum.WalkSpeed = 0
-	hum.JumpPower = 0
-	hum.JumpHeight = 0
-
-	local animator = hum:FindFirstChildOfClass("Animator")
-	if animator then
-		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-			track:Stop(0)
-		end
-	end
-end
-
 local function ApplyStaticModelState(char, hum)
 	if not char or not hum then return end
+	CaptureJumpState(hum)
 
 	if not staticModelActive then
 		staticModelActive = true
@@ -1919,7 +1866,18 @@ local function ApplyStaticModelState(char, hum)
 		end
 	end
 
-	BlockManualControl(hum)
+	hum.PlatformStand = true
+	hum.AutoRotate = false
+	hum.WalkSpeed = 0
+	hum.JumpPower = 0
+	hum.JumpHeight = 0
+
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if animator then
+		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+			track:Stop(0)
+		end
+	end
 end
 
 RestoreStaticModelState = function()
