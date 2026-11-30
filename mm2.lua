@@ -1,4 +1,3 @@
-local TweenService = game:GetService("TweenService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -6,44 +5,64 @@ local Workspace = game:GetService("Workspace")
 local UIS = game:GetService("UserInputService")
 
 local Player = Players.LocalPlayer
-if not Player then
-	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
-	Player = Players.LocalPlayer
-end
-
 local PlayerGui = Player:WaitForChild("PlayerGui")
 
-local function SafeDestroy(inst)
-	if typeof(inst) == "Instance" and inst.Parent ~= nil then
-		pcall(function()
-			inst:Destroy()
-		end)
-	end
+local function Lerp(a, b, t)
+	return a + ((b - a) * t)
 end
 
-local function SafeIsA(inst, className)
-	return typeof(inst) == "Instance" and inst:IsA(className)
+local function LerpColor(c1, c2, t)
+	return c1:Lerp(c2, t)
 end
 
-local function GetCharParts(p)
-	local targetPlayer = p or Player
-	if not targetPlayer or targetPlayer.Parent == nil then
-		return nil, nil, nil
-	end
-	local char = targetPlayer.Character
-	if not char or char.Parent == nil then
-		return nil, nil, nil
-	end
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	if not SafeIsA(hrp, "BasePart") then
-		hrp = nil
-	end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	return char, hrp, hum
+local function LerpUDim2(u1, u2, t)
+	return UDim2.new(
+		Lerp(u1.X.Scale, u2.X.Scale, t),
+		math.floor(Lerp(u1.X.Offset, u2.X.Offset, t) + 0.5),
+		Lerp(u1.Y.Scale, u2.Y.Scale, t),
+		math.floor(Lerp(u1.Y.Offset, u2.Y.Offset, t) + 0.5)
+	)
 end
 
-local function IsAliveHumanoid(hum)
-	return SafeIsA(hum, "Humanoid") and hum.Parent ~= nil and hum.Health > 0
+local function AnimateProperty(obj, prop, targetValue, duration, easingStyle)
+	if not obj or not obj.Parent then return end
+	if not duration or duration <= 0 then
+		obj[prop] = targetValue
+		return
+	end
+
+	local startValue = obj[prop]
+	task.spawn(function()
+		local elapsed = 0
+		while elapsed < duration and obj and obj.Parent do
+			local dt = RunService.RenderStepped:Wait()
+			elapsed = elapsed + dt
+			local alpha = math.clamp(elapsed / duration, 0, 1)
+
+			if easingStyle == "BackOut" then
+				local s = 1.70158
+				local inv = alpha - 1
+				alpha = 1 + ((s + 1) * (inv ^ 3)) + (s * (inv ^ 2))
+			elseif easingStyle == "QuartOut" then
+				local inv = alpha - 1
+				alpha = 1 - (inv ^ 4)
+			end
+
+			if typeof(targetValue) == "UDim2" then
+				obj[prop] = LerpUDim2(startValue, targetValue, alpha)
+			elseif typeof(targetValue) == "Color3" then
+				obj[prop] = LerpColor(startValue, targetValue, alpha)
+			elseif type(targetValue) == "number" then
+				obj[prop] = Lerp(startValue, targetValue, alpha)
+			else
+				obj[prop] = targetValue
+			end
+		end
+
+		if obj and obj.Parent then
+			obj[prop] = targetValue
+		end
+	end)
 end
 
 local LoadingGui = Instance.new("ScreenGui")
@@ -97,38 +116,37 @@ Fill.Parent = Track
 local FillCorner = Instance.new("UICorner", Fill)
 FillCorner.CornerRadius = UDim.new(1, 0)
 
-local FillTween = TweenService:Create(
-	Fill,
-	TweenInfo.new(2, Enum.EasingStyle.Linear),
-	{Size = UDim2.new(1, 0, 1, 0)}
-)
-
-FillTween:Play()
-
-local percentThread = task.spawn(function()
-	for i = 1, 100 do
-		if not Percent or Percent.Parent == nil then break end
-		Percent.Text = tostring(i) .. "%"
-		task.wait(0.02)
+do
+	local loadDuration = 2
+	local loadElapsed = 0
+	while loadElapsed < loadDuration do
+		local dt = RunService.RenderStepped:Wait()
+		loadElapsed = loadElapsed + dt
+		local progress = math.clamp(loadElapsed / loadDuration, 0, 1)
+		local widthScale = Lerp(0.01, 1, progress)
+		Fill.Size = UDim2.new(widthScale, 0, 1, 0)
+		local pct = math.clamp(math.floor(Lerp(1, 100, progress)), 1, 100)
+		Percent.Text = pct .. "%"
 	end
-end)
+	Fill.Size = UDim2.new(1, 0, 1, 0)
+	Percent.Text = "100%"
+end
 
-FillTween.Completed:Wait()
-pcall(task.cancel, percentThread)
+do
+	local fadeDuration = 0.25
+	local fadeElapsed = 0
+	while fadeElapsed < fadeDuration do
+		local dt = RunService.RenderStepped:Wait()
+		fadeElapsed = fadeElapsed + dt
+		Background.BackgroundTransparency = math.clamp(fadeElapsed / fadeDuration, 0, 1)
+	end
+end
 
-local Fade = TweenService:Create(
-	Background,
-	TweenInfo.new(0.25),
-	{BackgroundTransparency = 1}
-)
-
-Fade:Play()
-Fade.Completed:Wait()
-SafeDestroy(LoadingGui)
+LoadingGui:Destroy()
 
 local Old = PlayerGui:FindFirstChild("MM2UltimateUI")
 if Old then
-	SafeDestroy(Old)
+	Old:Destroy()
 end
 
 local GUI
@@ -141,63 +159,31 @@ local HeroPlayers = {}
 local TrackedDrops = {}
 
 local function Connect(signal, callback)
-	if not signal or typeof(callback) ~= "function" then
-		return nil
-	end
-	local ok, connection = pcall(function()
-		return signal:Connect(function(...)
-			if not Alive then return end
-			local s, err = pcall(callback, ...)
-			if not s then
-				warn("[MM2 Hub Error]:", err)
-			end
-		end)
-	end)
-	if ok and connection then
-		table.insert(Connections, connection)
-		return connection
-	end
-	return nil
+	local connection = signal:Connect(callback)
+	table.insert(Connections, connection)
+	return connection
 end
 
 local function TrackThread(thread)
-	if thread then
-		table.insert(Threads, thread)
-	end
+	table.insert(Threads, thread)
 	return thread
 end
 
 local function SpawnTracked(fn)
-	if typeof(fn) ~= "function" then return nil end
-	return TrackThread(task.spawn(function()
-		local ok, err = pcall(fn)
-		if not ok then
-			warn("[MM2 Hub Thread Error]:", err)
-		end
-	end))
+	return TrackThread(task.spawn(fn))
 end
 
 local function DelayTracked(delaySeconds, fn)
-	if typeof(fn) ~= "function" then return nil end
-	return TrackThread(task.delay(math.max(0, tonumber(delaySeconds) or 0), function()
-		if not Alive then return end
-		local ok, err = pcall(fn)
-		if not ok then
-			warn("[MM2 Hub Delay Error]:", err)
-		end
-	end))
+	return TrackThread(task.delay(delaySeconds, fn))
 end
 
 local function FindGunDrop()
-	local ok, result = pcall(function()
-		for _, obj in ipairs(Workspace:GetDescendants()) do
-			if obj.Name == "GunDrop" and obj:IsA("BasePart") and obj.Parent ~= nil then
-				return obj
-			end
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj.Name == "GunDrop" and obj:IsA("BasePart") and obj.Parent then
+			return obj
 		end
-		return nil
-	end)
-	return ok and result or nil
+	end
+	return nil
 end
 
 local Colors = {
@@ -316,89 +302,71 @@ GUI.DisplayOrder = 999
 GUI.Parent = PlayerGui
 
 local function CaptureJumpState(hum)
-	if not IsAliveHumanoid(hum) or savedJumpState then return end
-	pcall(function()
-		savedJumpState = {
-			UseJumpPower = hum.UseJumpPower,
-			JumpPower = (type(hum.JumpPower) == "number" and hum.JumpPower > 0) and hum.JumpPower or DEFAULT_JUMP_POWER,
-			JumpHeight = (type(hum.JumpHeight) == "number" and hum.JumpHeight > 0) and hum.JumpHeight or DEFAULT_JUMP_HEIGHT
-		}
-	end)
+	if not hum or savedJumpState then return end
+	savedJumpState = {
+		UseJumpPower = hum.UseJumpPower,
+		JumpPower = hum.JumpPower > 0 and hum.JumpPower or DEFAULT_JUMP_POWER,
+		JumpHeight = hum.JumpHeight > 0 and hum.JumpHeight or DEFAULT_JUMP_HEIGHT
+	}
 end
 
 local function RestoreJumpState(hum)
+	if not hum then return end
 	local state = savedJumpState
 	savedJumpState = nil
 
-	if IsAliveHumanoid(hum) then
+	if state then
 		pcall(function()
-			if state then
-				hum.UseJumpPower = state.UseJumpPower
-				hum.JumpPower = state.JumpPower
-				hum.JumpHeight = state.JumpHeight
-			else
-				hum.JumpPower = DEFAULT_JUMP_POWER
-				hum.JumpHeight = DEFAULT_JUMP_HEIGHT
-			end
+			hum.UseJumpPower = state.UseJumpPower
+			hum.JumpPower = state.JumpPower
+			hum.JumpHeight = state.JumpHeight
+		end)
+	else
+		pcall(function()
+			hum.JumpPower = DEFAULT_JUMP_POWER
+			hum.JumpHeight = DEFAULT_JUMP_HEIGHT
 		end)
 	end
-
-	pcall(function()
-		local currentGui = Player and Player:FindFirstChild("PlayerGui")
-		local touchGui = currentGui and currentGui:FindFirstChild("TouchGui")
-		if touchGui and touchGui:IsA("ScreenGui") then
-			touchGui.Enabled = true
-			local touchControlFrame = touchGui:FindFirstChild("TouchControlFrame")
-			local jumpButton = touchControlFrame and touchControlFrame:FindFirstChild("JumpButton")
-			if jumpButton and jumpButton:IsA("GuiButton") and not jumpButton.Visible then
-				jumpButton.Visible = true
-			end
-		end
-	end)
 end
 
 local function RemoveESP(p)
-	if not p then return end
-	local entry = ActiveESPObjects[p]
-	if entry then
-		SafeDestroy(entry.Highlight)
-		SafeDestroy(entry.Billboard)
+	if ActiveESPObjects[p] then
+		if ActiveESPObjects[p].Highlight then ActiveESPObjects[p].Highlight:Destroy() end
+		if ActiveESPObjects[p].Billboard then ActiveESPObjects[p].Billboard:Destroy() end
 		ActiveESPObjects[p] = nil
 	end
 end
 
 local function ClearAllESP()
-	for p in pairs(ActiveESPObjects) do
+	for p, _ in pairs(ActiveESPObjects) do
 		RemoveESP(p)
 	end
-	pcall(function()
-		for _, p in ipairs(Players:GetPlayers()) do
-			local char = p and p.Character
-			if char and char.Parent ~= nil then
-				for _, child in ipairs(char:GetChildren()) do
-					if child:IsA("Highlight") then
-						SafeDestroy(child)
+	for _, p in ipairs(Players:GetPlayers()) do
+		local char = p.Character
+		if char then
+			for _, child in ipairs(char:GetChildren()) do
+				if child:IsA("Highlight") then
+					child:Destroy()
+				end
+			end
+			local head = char:FindFirstChild("Head")
+			local hrp = char:FindFirstChild("HumanoidRootPart")
+			if head then
+				for _, child in ipairs(head:GetChildren()) do
+					if child:IsA("BillboardGui") then
+						child:Destroy()
 					end
 				end
-				local head = char:FindFirstChild("Head")
-				local hrp = char:FindFirstChild("HumanoidRootPart")
-				if head then
-					for _, child in ipairs(head:GetChildren()) do
-						if child:IsA("BillboardGui") then
-							SafeDestroy(child)
-						end
-					end
-				end
-				if hrp then
-					for _, child in ipairs(hrp:GetChildren()) do
-						if child:IsA("BillboardGui") then
-							SafeDestroy(child)
-						end
+			end
+			if hrp then
+				for _, child in ipairs(hrp:GetChildren()) do
+					if child:IsA("BillboardGui") then
+						child:Destroy()
 					end
 				end
 			end
 		end
-	end)
+	end
 end
 
 local function ResetForNewMap()
@@ -409,46 +377,33 @@ local function ResetForNewMap()
 end
 
 local function New(class, properties, parent)
-	local ok, obj = pcall(function()
-		local inst = Instance.new(class)
-		if type(properties) == "table" then
-			for key, value in pairs(properties) do
-				pcall(function()
-					inst[key] = value
-				end)
-			end
-		end
-		if parent then
-			inst.Parent = parent
-		end
-		return inst
-	end)
-	return ok and obj or nil
+	local obj = Instance.new(class)
+	for key, value in pairs(properties) do
+		obj[key] = value
+	end
+	obj.Parent = parent
+	return obj
 end
 
 local function Corner(parent, radius)
-	if not parent then return end
-	New("UICorner", {CornerRadius = UDim.new(0, radius or 8)}, parent)
+	New("UICorner", {CornerRadius = UDim.new(0, radius)}, parent)
 end
 
 local function Stroke(parent, color, thickness)
-	if not parent then return nil end
 	return New("UIStroke", {
-		Color = color or Color3.new(1, 1, 1),
-		Thickness = thickness or 1,
+		Color = color,
+		Thickness = thickness,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	}, parent)
 end
 
 local function CmToPx(cm)
-	local val = tonumber(cm) or 1
-	return math.floor((val * 37.7952755906) + 0.5)
+	return math.floor((cm * 37.7952755906) + 0.5)
 end
 
 local DRAG_THRESHOLD_PX = 8
 
 local function MakeDraggableActionButton(button, onShortClick)
-	if not button then return end
 	button.Active = true
 	button.Draggable = false
 
@@ -458,7 +413,7 @@ local function MakeDraggableActionButton(button, onShortClick)
 	local isDragging = false
 
 	Connect(button.InputBegan, function(input)
-		if activeInput ~= nil or not input then return end
+		if activeInput ~= nil then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			activeInput = input
 			dragStartPos = input.Position
@@ -468,15 +423,14 @@ local function MakeDraggableActionButton(button, onShortClick)
 	end)
 
 	Connect(UIS.InputChanged, function(input)
-		if activeInput == nil or input ~= activeInput or not input then return end
+		if activeInput == nil or input ~= activeInput then return end
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			if not dragStartPos or not buttonStartPos then return end
 			local delta = input.Position - dragStartPos
 			if not isDragging and delta.Magnitude >= DRAG_THRESHOLD_PX then
 				isDragging = true
 			end
 
-			if isDragging and button and button.Parent ~= nil then
+			if isDragging then
 				button.Position = UDim2.new(
 					buttonStartPos.X.Scale,
 					buttonStartPos.X.Offset + delta.X,
@@ -495,7 +449,7 @@ local function MakeDraggableActionButton(button, onShortClick)
 		buttonStartPos = nil
 		isDragging = false
 
-		if not wasDragging and typeof(onShortClick) == "function" then
+		if not wasDragging and onShortClick then
 			onShortClick()
 		end
 	end)
@@ -527,16 +481,16 @@ local function Cleanup()
 	MurdererCombatSettings.KillAllTriggered = false
 	savedJumpState = nil
 
-	if typeof(StopTargetedFling) == "function" then
-		pcall(StopTargetedFling)
+	if StopTargetedFling then
+		StopTargetedFling()
 	end
 
-	if typeof(StopManualKillAll) == "function" then
-		pcall(StopManualKillAll)
+	if StopManualKillAll then
+		StopManualKillAll()
 	end
 
-	if typeof(StopCoinFarmFlight) == "function" then
-		pcall(StopCoinFarmFlight)
+	if StopCoinFarmFlight then
+		StopCoinFarmFlight()
 	end
 
 	if Crosshair then
@@ -544,23 +498,24 @@ local function Cleanup()
 	end
 
 	for _, thread in ipairs(Threads) do
-		if thread and coroutine.status(thread) ~= "dead" then
+		if coroutine.status(thread) ~= "dead" then
 			pcall(task.cancel, thread)
 		end
 	end
 	table.clear(Threads)
 
 	for _, connection in ipairs(Connections) do
-		if connection and connection.Connected then
-			pcall(function()
-				connection:Disconnect()
-			end)
+		if connection.Connected then
+			connection:Disconnect()
 		end
 	end
 	table.clear(Connections)
 
 	ClearAllESP()
-	SafeDestroy(GUI)
+
+	if GUI then
+		GUI:Destroy()
+	end
 end
 
 local ShootButton = New("TextButton", {
@@ -624,7 +579,7 @@ Corner(Header, 14)
 local HeaderCover = New("Frame", {
 	Size = UDim2.new(1, 0, 0, 14),
 	Position = UDim2.new(0, 0, 1, -14),
-	BackgroundColor3 = Header and Header.BackgroundColor3 or Color3.fromRGB(17, 17, 20),
+	BackgroundColor3 = Header.BackgroundColor3,
 	BorderSizePixel = 0,
 	ZIndex = 5
 }, Header)
@@ -642,7 +597,7 @@ local TitleLabel = New("TextLabel", {
 }, Header)
 
 local function HeaderButton(text, x, color)
-	return New("TextButton", {
+	local button = New("TextButton", {
 		Size = UDim2.fromOffset(36, 36),
 		Position = UDim2.new(1, x, 0, 9),
 		BackgroundColor3 = Color3.fromRGB(38, 38, 43),
@@ -654,22 +609,19 @@ local function HeaderButton(text, x, color)
 		BorderSizePixel = 0,
 		ZIndex = 7
 	}, Header)
+	Corner(button, 9)
+	return button
 end
 
 local MinimizeButton = HeaderButton("−", -126)
-Corner(MinimizeButton, 9)
-
 local SettingsButton = HeaderButton("⚙", -84)
-Corner(SettingsButton, 9)
-
 local CloseButton = HeaderButton("×", -42, Color3.fromRGB(255, 90, 90))
-Corner(CloseButton, 9)
 
 local Body = New("Frame", {
 	Name = "Body",
 	Position = UDim2.fromOffset(0, 54),
 	Size = UDim2.new(1, 0, 1, -54),
-	BackgroundColor3 = Main and Main.BackgroundColor3 or Color3.fromRGB(24, 24, 28),
+	BackgroundColor3 = Main.BackgroundColor3,
 	BackgroundTransparency = 0,
 	BorderSizePixel = 0
 }, Main)
@@ -736,23 +688,16 @@ local TrollPage = Page("TrollPage")
 local FlingPage = Page("FlingPage")
 local SpawnGodlyPage = Page("SpawnGodlyPage")
 local SettingsPage = Page("Settings")
-if FarmingPage then
-	FarmingPage.Visible = true
-end
+FarmingPage.Visible = true
 
 local function AddLayout(page)
-	if not page then return nil end
 	local layout = New("UIListLayout", {
 		Padding = UDim.new(0, 12),
 		SortOrder = Enum.SortOrder.LayoutOrder
 	}, page)
-	if layout then
-		Connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
-			if page and page.Parent ~= nil and layout then
-				page.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 16)
-			end
-		end)
-	end
+	Connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
+		page.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 16)
+	end)
 	return layout
 end
 
@@ -766,11 +711,10 @@ local SpawnGodlyLayout = AddLayout(SpawnGodlyPage)
 local SettingsLayout = AddLayout(SettingsPage)
 
 local function Label(parent, text)
-	if not parent then return nil end
 	return New("TextLabel", {
 		Size = UDim2.new(1, -6, 0, 34),
 		BackgroundTransparency = 1,
-		Text = tostring(text or ""),
+		Text = text,
 		TextColor3 = Color3.fromRGB(235, 235, 235),
 		TextSize = 17,
 		Font = Enum.Font.GothamBold,
@@ -779,12 +723,11 @@ local function Label(parent, text)
 end
 
 local function RectangularActionButton(parent, name, callback)
-	if not parent then return nil end
 	local btn = New("TextButton", {
 		Size = UDim2.new(1, -6, 0, 48),
 		BackgroundColor3 = Color3.fromRGB(34, 34, 39),
 		BackgroundTransparency = 0,
-		Text = tostring(name or ""),
+		Text = name,
 		TextColor3 = Color3.new(1, 1, 1),
 		TextSize = 15,
 		Font = Enum.Font.GothamBold,
@@ -793,26 +736,21 @@ local function RectangularActionButton(parent, name, callback)
 	Corner(btn, 8)
 	local btnStroke = Stroke(btn, Accent, 1.8)
 
-	if btn and btnStroke then
-		table.insert(ActionButtonRecords, {
-			Button = btn,
-			Stroke = btnStroke
-		})
-	end
+	table.insert(ActionButtonRecords, {
+		Button = btn,
+		Stroke = btnStroke
+	})
 
-	if btn then
-		Connect(btn.Activated, function()
-			if typeof(callback) == "function" then
-				callback()
-			end
-		end)
-	end
+	Connect(btn.Activated, function()
+		if callback then
+			callback()
+		end
+	end)
 
 	return btn
 end
 
 local function UpdateToggleAppearance(record)
-	if not record or not record.Button or not record.Stroke then return end
 	if RainbowTheme then
 		record.Button.BackgroundColor3 = record.Enabled and Accent or Color3.fromRGB(0, 0, 0)
 	else
@@ -823,7 +761,6 @@ local function UpdateToggleAppearance(record)
 end
 
 local function Toggle(parent, name, callback)
-	if not parent then return nil end
 	local row = New("Frame", {
 		Size = UDim2.new(1, -6, 0, 52),
 		BackgroundColor3 = Color3.fromRGB(34, 34, 39),
@@ -836,7 +773,7 @@ local function Toggle(parent, name, callback)
 		Size = UDim2.new(1, -85, 1, 0),
 		Position = UDim2.fromOffset(14, 0),
 		BackgroundTransparency = 1,
-		Text = tostring(name or ""),
+		Text = name,
 		TextColor3 = Color3.new(1, 1, 1),
 		TextSize = 15,
 		Font = Enum.Font.GothamMedium,
@@ -866,21 +803,13 @@ local function Toggle(parent, name, callback)
 	local record = {Button = button, Row = row, Stroke = toggleStroke, Knob = knob, Enabled = false}
 	table.insert(ToggleRecords, record)
 
-	if button then
-		Connect(button.Activated, function()
-			enabled = not enabled
-			record.Enabled = enabled
-			if knob then
-				TweenService:Create(knob, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-					Position = enabled and UDim2.new(1, -25, 0, 3) or UDim2.fromOffset(3, 3)
-				}):Play()
-			end
-			UpdateToggleAppearance(record)
-			if typeof(callback) == "function" then
-				callback(enabled)
-			end
-		end)
-	end
+	Connect(button.Activated, function()
+		enabled = not enabled
+		record.Enabled = enabled
+		AnimateProperty(knob, "Position", enabled and UDim2.new(1, -25, 0, 3) or UDim2.fromOffset(3, 3), 0.25, "BackOut")
+		UpdateToggleAppearance(record)
+		if callback then callback(enabled) end
+	end)
 	return button
 end
 
@@ -893,7 +822,7 @@ local UpdateAimbotState
 Label(FarmingPage, "FARMING")
 Toggle(FarmingPage, "Auto Farm Coin", function(state)
 	FarmingSettings.AutoFarmCoin = state
-	if not state and typeof(StopCoinFarmFlight) == "function" then
+	if not state and StopCoinFarmFlight then
 		StopCoinFarmFlight()
 	end
 end)
@@ -902,7 +831,7 @@ Toggle(FarmingPage, "Underground Coin Farm", function(state)
 end)
 Toggle(FarmingPage, "Fling Murderer (When Full Bag)", function(state)
 	FarmingSettings.FlingMurdererWhenFullBag = state
-	if not state and typeof(StopCoinFarmFlight) == "function" then
+	if not state and StopCoinFarmFlight then
 		StopCoinFarmFlight()
 	end
 end)
@@ -911,14 +840,14 @@ Toggle(FarmingPage, "Shoot Murderer (When Full Bag)", function(state)
 end)
 Toggle(FarmingPage, "Kill All (When Full Bag)", function(state)
 	FarmingSettings.KillAllWhenFullBag = state
-	if not state and typeof(StopCoinFarmFlight) == "function" then
+	if not state and StopCoinFarmFlight then
 		StopCoinFarmFlight()
 	end
 end)
 
 local FarmSpeedSliderFill
 do
-	local sliderLabel = Label(FarmingPage, "Farm Speed: " .. tostring(FarmingSettings.FarmSpeed))
+	local sliderLabel = Label(FarmingPage, "Farm Speed: " .. FarmingSettings.FarmSpeed)
 
 	local sliderFrame = New("Frame", {
 		Size = UDim2.new(1, -6, 0, 10),
@@ -929,7 +858,7 @@ do
 	}, FarmingPage)
 	Corner(sliderFrame, 10)
 
-	local initPercent = math.clamp((FarmingSettings.FarmSpeed - MIN_FARM_SPEED) / (MAX_FARM_SPEED - MIN_FARM_SPEED), 0, 1)
+	local initPercent = (FarmingSettings.FarmSpeed - MIN_FARM_SPEED) / (MAX_FARM_SPEED - MIN_FARM_SPEED)
 
 	FarmSpeedSliderFill = New("Frame", {
 		Size = UDim2.new(initPercent, 0, 1, 0),
@@ -963,90 +892,60 @@ do
 	local dragging = false
 
 	local function UpdateFarmSpeed(x)
-		if not sliderFrame or sliderFrame.Parent == nil then return end
 		local width = sliderFrame.AbsoluteSize.X
 		if width <= 0 then return end
 		local percent = math.clamp((x - sliderFrame.AbsolutePosition.X) / width, 0, 1)
 		local val = math.clamp(math.floor(MIN_FARM_SPEED + (percent * (MAX_FARM_SPEED - MIN_FARM_SPEED))), MIN_FARM_SPEED, MAX_FARM_SPEED)
 
-		if FarmSpeedSliderFill then
-			TweenService:Create(FarmSpeedSliderFill, TweenInfo.new(0.08), {Size = UDim2.new(percent, 0, 1, 0)}):Play()
-		end
-		if knobFrame then
-			TweenService:Create(knobFrame, TweenInfo.new(0.08), {Position = UDim2.new(percent, 0, 0.5, 0)}):Play()
-		end
-		if sliderLabel then
-			sliderLabel.Text = "Farm Speed: " .. tostring(val)
-		end
+		AnimateProperty(FarmSpeedSliderFill, "Size", UDim2.new(percent, 0, 1, 0), 0.08)
+		AnimateProperty(knobFrame, "Position", UDim2.new(percent, 0, 0.5, 0), 0.08)
+		sliderLabel.Text = "Farm Speed: " .. val
 		FarmingSettings.FarmSpeed = val
 	end
 
-	if hitButton then
-		Connect(hitButton.InputBegan, function(input)
-			if input and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-				dragging = true
-				UpdateFarmSpeed(input.Position.X)
-			end
-		end)
-	end
+	Connect(hitButton.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			UpdateFarmSpeed(input.Position.X)
+		end
+	end)
 
 	Connect(UIS.InputChanged, function(input)
-		if dragging and input and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			UpdateFarmSpeed(input.Position.X)
 		end
 	end)
 
 	Connect(UIS.InputEnded, function(input)
-		if input and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = false
 		end
 	end)
 end
 
 Label(EspPage, "ROLE ESP")
-Toggle(EspPage, "ESP Murderer", function(state)
-	ESP_Settings.Murderer = state
-	if typeof(UpdateESP) == "function" then UpdateESP() end
-end)
-Toggle(EspPage, "ESP Sheriff", function(state)
-	ESP_Settings.Sheriff = state
-	if typeof(UpdateESP) == "function" then UpdateESP() end
-end)
-Toggle(EspPage, "ESP Innocent", function(state)
-	ESP_Settings.Innocent = state
-	if typeof(UpdateESP) == "function" then UpdateESP() end
-end)
-Toggle(EspPage, "ESP Hero", function(state)
-	ESP_Settings.Hero = state
-	if typeof(UpdateESP) == "function" then UpdateESP() end
-end)
+Toggle(EspPage, "ESP Murderer", function(state) ESP_Settings.Murderer = state; if UpdateESP then UpdateESP() end end)
+Toggle(EspPage, "ESP Sheriff", function(state) ESP_Settings.Sheriff = state; if UpdateESP then UpdateESP() end end)
+Toggle(EspPage, "ESP Innocent", function(state) ESP_Settings.Innocent = state; if UpdateESP then UpdateESP() end end)
+Toggle(EspPage, "ESP Hero", function(state) ESP_Settings.Hero = state; if UpdateESP then UpdateESP() end end)
 
 Label(SheriffPage, "SHERIFF COMBAT")
 Toggle(SheriffPage, "AimBot", function(state)
 	AimbotSettings.Enabled = state
-	if typeof(UpdateAimbotState) == "function" then
+	if UpdateAimbotState then
 		UpdateAimbotState(state)
-	elseif Crosshair then
+	else
 		Crosshair.Visible = false
 	end
 end)
-Toggle(SheriffPage, "Shoot Murderer button", function(state)
-	ShootButtonSettings.Enabled = state
-	if ShootButton then
-		ShootButton.Visible = state
-	end
-end)
-Toggle(SheriffPage, "Auto Grab Gun", function(state)
-	AutoGrabSettings.Enabled = state
-end)
+Toggle(SheriffPage, "Shoot Murderer button", function(state) ShootButtonSettings.Enabled = state; ShootButton.Visible = state end)
+Toggle(SheriffPage, "Auto Grab Gun", function(state) AutoGrabSettings.Enabled = state end)
 
 Label(MurdererPage, "MURDERER COMBAT")
 Toggle(MurdererPage, "Kill all button", function(state)
 	MurdererCombatSettings.KillAllButtonEnabled = state
-	if KillAllActionButton then
-		KillAllActionButton.Visible = state
-	end
-	if not state and typeof(StopManualKillAll) == "function" then
+	KillAllActionButton.Visible = state
+	if not state and StopManualKillAll then
 		StopManualKillAll()
 	end
 end)
@@ -1054,13 +953,13 @@ end)
 Label(TrollPage, "TROLL ACTIONS")
 Toggle(TrollPage, ":)", function(state)
 	TrollSettings.SmileEnabled = state
-	if not state and not TrollSettings.EvilSmileEnabled and typeof(RestoreStaticModelState) == "function" then
+	if not state and not TrollSettings.EvilSmileEnabled and RestoreStaticModelState then
 		RestoreStaticModelState()
 	end
 end)
 Toggle(TrollPage, ">:)", function(state)
 	TrollSettings.EvilSmileEnabled = state
-	if not state and not TrollSettings.SmileEnabled and typeof(RestoreStaticModelState) == "function" then
+	if not state and not TrollSettings.SmileEnabled and RestoreStaticModelState then
 		RestoreStaticModelState()
 	end
 end)
@@ -1104,25 +1003,22 @@ do
 	}, listFrame)
 
 	local open = false
-	if TrollTargetContainer and TrollTargetHead then
-		table.insert(AccordionRecords, {Container = TrollTargetContainer, Head = TrollTargetHead})
-	end
+	table.insert(AccordionRecords, {Container = TrollTargetContainer, Head = TrollTargetHead})
 
 	local function GetHeaderArrow()
 		return open and "     ▲" or "     ▼"
 	end
 
 	local function UpdateHeaderText()
-		if not TrollTargetHead then return end
-		local name = (TrollSettings.TargetPlayer and TrollSettings.TargetPlayer.Name) or "Auto (Murderer)"
-		TrollTargetHead.Text = "Select Target: " .. tostring(name) .. GetHeaderArrow()
+		local name = TrollSettings.TargetPlayer and TrollSettings.TargetPlayer.Name or "Auto (Murderer)"
+		TrollTargetHead.Text = "Select Target: " .. name .. GetHeaderArrow()
 	end
 
 	RefreshTrollTargetList = function()
-		if not Alive or not listFrame or listFrame.Parent == nil then return end
+		if not Alive then return end
 		for _, child in ipairs(listFrame:GetChildren()) do
 			if child:IsA("TextButton") then
-				SafeDestroy(child)
+				child:Destroy()
 			end
 		end
 
@@ -1140,43 +1036,39 @@ do
 			BorderSizePixel = 0
 		}, listFrame)
 		Corner(autoBtn, 8)
-		if autoBtn then
-			Connect(autoBtn.Activated, function()
-				TrollSettings.TargetPlayer = nil
-				UpdateHeaderText()
-			end)
-		end
+		Connect(autoBtn.Activated, function()
+			TrollSettings.TargetPlayer = nil
+			UpdateHeaderText()
+		end)
 		count = count + 1
 
 		for _, p in ipairs(playersList) do
-			if p and p ~= Player and p.Name then
+			if p ~= Player then
 				local pBtn = New("TextButton", {
 					Size = UDim2.new(1, 0, 0, itemHeight),
 					BackgroundColor3 = Color3.fromRGB(44, 44, 50),
 					BackgroundTransparency = 0,
-					Text = tostring(p.Name),
+					Text = p.Name,
 					TextColor3 = Color3.new(1, 1, 1),
 					TextSize = 14,
 					Font = Enum.Font.GothamMedium,
 					BorderSizePixel = 0
 				}, listFrame)
 				Corner(pBtn, 8)
-				if pBtn then
-					Connect(pBtn.Activated, function()
-						TrollSettings.TargetPlayer = p
-						UpdateHeaderText()
-					end)
-				end
+				Connect(pBtn.Activated, function()
+					TrollSettings.TargetPlayer = p
+					UpdateHeaderText()
+				end)
 				count = count + 1
 			end
 		end
 
 		expandedHeight = baseHeight + (count * itemHeight) + ((count - 1) * spacing) + 16
-		listFrame.Size = UDim2.new(1, -24, 0, math.max(0, expandedHeight - baseHeight - 12))
-		if open and TrollTargetContainer then
+		listFrame.Size = UDim2.new(1, -24, 0, expandedHeight - baseHeight - 12)
+		if open then
 			TrollTargetContainer.Size = UDim2.new(1, -6, 0, expandedHeight)
 			DelayTracked(0, function()
-				if not Alive or not TrollPage or not TrollLayout then return end
+				if not Alive then return end
 				TrollPage.CanvasSize = UDim2.new(0, 0, 0, TrollLayout.AbsoluteContentSize.Y + 16)
 			end)
 		end
@@ -1188,37 +1080,27 @@ do
 		RefreshTrollTargetList()
 	end)
 
-	Connect(Players.PlayerRemoving, function(removedPlayer)
-		if TrollSettings.TargetPlayer == removedPlayer then
-			TrollSettings.TargetPlayer = nil
-			UpdateHeaderText()
-		end
+	Connect(Players.PlayerRemoving, function()
 		RefreshTrollTargetList()
 	end)
 
-	if TrollTargetHead then
-		Connect(TrollTargetHead.Activated, function()
-			open = not open
-			if open then RefreshTrollTargetList() end
-			local targetHeight = open and expandedHeight or baseHeight
+	Connect(TrollTargetHead.Activated, function()
+		open = not open
+		if open then RefreshTrollTargetList() end
+		local targetHeight = open and expandedHeight or baseHeight
 
-			if TrollTargetContainer then
-				TweenService:Create(TrollTargetContainer, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
-					Size = UDim2.new(1, -6, 0, targetHeight)
-				}):Play()
-			end
+		AnimateProperty(TrollTargetContainer, "Size", UDim2.new(1, -6, 0, targetHeight), 0.3, "QuartOut")
 
-			UpdateHeaderText()
-			DelayTracked(0, function()
-				if not Alive or not TrollPage or not TrollLayout then return end
-				TrollPage.CanvasSize = UDim2.new(0, 0, 0, TrollLayout.AbsoluteContentSize.Y + 16)
-			end)
+		UpdateHeaderText()
+		DelayTracked(0, function()
+			if not Alive then return end
+			TrollPage.CanvasSize = UDim2.new(0, 0, 0, TrollLayout.AbsoluteContentSize.Y + 16)
 		end)
-	end
+	end)
 end
 
 local function CreateTrollSpeedSlider(labelText, initialValue, onChanged)
-	local sliderLabel = Label(TrollPage, tostring(labelText or "Speed") .. ": " .. tostring(initialValue or BASE_SPEED))
+	local sliderLabel = Label(TrollPage, labelText .. ": " .. initialValue)
 
 	local sliderFrame = New("Frame", {
 		Size = UDim2.new(1, -6, 0, 10),
@@ -1229,7 +1111,7 @@ local function CreateTrollSpeedSlider(labelText, initialValue, onChanged)
 	}, TrollPage)
 	Corner(sliderFrame, 10)
 
-	local initPercent = math.clamp(((tonumber(initialValue) or BASE_SPEED) - MIN_SPEED) / (MAX_SPEED - MIN_SPEED), 0, 1)
+	local initPercent = (initialValue - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)
 
 	local fillFrame = New("Frame", {
 		Size = UDim2.new(initPercent, 0, 1, 0),
@@ -1263,43 +1145,34 @@ local function CreateTrollSpeedSlider(labelText, initialValue, onChanged)
 	local dragging = false
 
 	local function UpdateValue(x)
-		if not sliderFrame or sliderFrame.Parent == nil then return end
 		local width = sliderFrame.AbsoluteSize.X
 		if width <= 0 then return end
 		local percent = math.clamp((x - sliderFrame.AbsolutePosition.X) / width, 0, 1)
 		local val = math.clamp(math.floor(MIN_SPEED + (percent * (MAX_SPEED - MIN_SPEED))), MIN_SPEED, MAX_SPEED)
 
-		if fillFrame then
-			TweenService:Create(fillFrame, TweenInfo.new(0.08), {Size = UDim2.new(percent, 0, 1, 0)}):Play()
-		end
-		if knobFrame then
-			TweenService:Create(knobFrame, TweenInfo.new(0.08), {Position = UDim2.new(percent, 0, 0.5, 0)}):Play()
-		end
-		if sliderLabel then
-			sliderLabel.Text = tostring(labelText or "Speed") .. ": " .. tostring(val)
-		end
-		if typeof(onChanged) == "function" then
+		AnimateProperty(fillFrame, "Size", UDim2.new(percent, 0, 1, 0), 0.08)
+		AnimateProperty(knobFrame, "Position", UDim2.new(percent, 0, 0.5, 0), 0.08)
+		sliderLabel.Text = labelText .. ": " .. val
+		if onChanged then
 			onChanged(val)
 		end
 	end
 
-	if hitButton then
-		Connect(hitButton.InputBegan, function(input)
-			if input and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-				dragging = true
-				UpdateValue(input.Position.X)
-			end
-		end)
-	end
+	Connect(hitButton.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			UpdateValue(input.Position.X)
+		end
+	end)
 
 	Connect(UIS.InputChanged, function(input)
-		if dragging and input and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			UpdateValue(input.Position.X)
 		end
 	end)
 
 	Connect(UIS.InputEnded, function(input)
-		if input and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = false
 		end
 	end)
@@ -1316,8 +1189,10 @@ local EvilTrollSliderFill = CreateTrollSpeedSlider(">:) Speed", BASE_SPEED, func
 end)
 
 local function StartTargetedFling(mode)
-	local char, hrp, hum = GetCharParts(Player)
-	if not char or not hrp or not IsAliveHumanoid(hum) then
+	local char = Player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not hrp or not hum or hum.Health <= 0 then
 		return
 	end
 
@@ -1328,9 +1203,7 @@ local function StartTargetedFling(mode)
 	FlingActionState.Mode = mode
 	FlingActionState.StartedAt = tick()
 	FlingActionState.Phase = 0
-	pcall(function()
-		hrp.AssemblyAngularVelocity = Vector3.new(35000, 35000, 35000)
-	end)
+	hrp.AssemblyAngularVelocity = Vector3.new(35000, 35000, 35000)
 end
 
 Label(FlingPage, "FLING OUT OF MAP")
@@ -1386,65 +1259,55 @@ local draggingSlider = false
 local transparencyValue = 0
 
 local function ApplyTransparency()
-	local transparency = math.clamp((transparencyValue or 0) / 100, 0, 0.95)
-	if Main then Main.BackgroundTransparency = transparency end
-	if Body then Body.BackgroundTransparency = transparency end
-	if Sidebar then Sidebar.BackgroundTransparency = transparency end
-	if Header then Header.BackgroundTransparency = 0 end
-	if HeaderCover then HeaderCover.BackgroundTransparency = 0 end
-	if MainStroke then MainStroke.Transparency = 0 end
+	local transparency = transparencyValue / 100
+	Main.BackgroundTransparency = transparency
+	Body.BackgroundTransparency = transparency
+	Sidebar.BackgroundTransparency = transparency
+	Header.BackgroundTransparency = 0
+	HeaderCover.BackgroundTransparency = 0
+	MainStroke.Transparency = 0
 end
 
 local function ApplyNormalTheme()
 	local background = Color3.fromRGB(24, 24, 28)
-	if Main then Main.BackgroundColor3 = background end
-	if Body then Body.BackgroundColor3 = background end
-	if Header then Header.BackgroundColor3 = Color3.fromRGB(17, 17, 20) end
-	if HeaderCover and Header then HeaderCover.BackgroundColor3 = Header.BackgroundColor3 end
-	if Sidebar then Sidebar.BackgroundColor3 = Color3.fromRGB(19, 19, 23) end
+	Main.BackgroundColor3 = background
+	Body.BackgroundColor3 = background
+	Header.BackgroundColor3 = Color3.fromRGB(17, 17, 20)
+	HeaderCover.BackgroundColor3 = Header.BackgroundColor3
+	Sidebar.BackgroundColor3 = Color3.fromRGB(19, 19, 23)
 end
 
 local function UpdateTransparency(x)
-	if not Slider or Slider.Parent == nil then return end
 	local width = Slider.AbsoluteSize.X
 	if width <= 0 then return end
 	local percent = math.clamp((x - Slider.AbsolutePosition.X) / width, 0, 1)
 	transparencyValue = math.floor(percent * 80)
-	if SliderFill then
-		TweenService:Create(SliderFill, TweenInfo.new(0.08), {Size = UDim2.new(percent, 0, 1, 0)}):Play()
-	end
-	if SliderKnob then
-		TweenService:Create(SliderKnob, TweenInfo.new(0.08), {Position = UDim2.new(percent, 0, 0.5, 0)}):Play()
-	end
-	if TransparencyLabel then
-		TransparencyLabel.Text = "Window Transparency: " .. tostring(transparencyValue) .. "%"
-	end
+	AnimateProperty(SliderFill, "Size", UDim2.new(percent, 0, 1, 0), 0.08)
+	AnimateProperty(SliderKnob, "Position", UDim2.new(percent, 0, 0.5, 0), 0.08)
+	TransparencyLabel.Text = "Window Transparency: " .. transparencyValue .. "%"
 	ApplyTransparency()
 end
 
-if SliderButton then
-	Connect(SliderButton.InputBegan, function(input)
-		if input and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
-			draggingSlider = true
-			UpdateTransparency(input.Position.X)
-		end
-	end)
-end
+Connect(SliderButton.InputBegan, function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingSlider = true
+		UpdateTransparency(input.Position.X)
+	end
+end)
 
 Connect(UIS.InputChanged, function(input)
-	if draggingSlider and input and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+	if draggingSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 		UpdateTransparency(input.Position.X)
 	end
 end)
 
 Connect(UIS.InputEnded, function(input)
-	if input and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		draggingSlider = false
 	end
 end)
 
 local function Accordion(parent, title, callback)
-	if not parent then return nil end
 	local baseHeight = 48
 	local itemHeight = 34
 	local spacing = 6
@@ -1464,7 +1327,7 @@ local function Accordion(parent, title, callback)
 	local head = New("TextButton", {
 		Size = UDim2.new(1, 0, 0, baseHeight),
 		BackgroundTransparency = 1,
-		Text = tostring(title or "") .. "     ▼",
+		Text = title .. "     ▼",
 		TextColor3 = Color3.new(1, 1, 1),
 		TextSize = 15,
 		Font = Enum.Font.GothamBold
@@ -1472,7 +1335,7 @@ local function Accordion(parent, title, callback)
 
 	local list = New("Frame", {
 		Position = UDim2.fromOffset(12, baseHeight),
-		Size = UDim2.new(1, -24, 0, math.max(0, expandedHeight - baseHeight - 12)),
+		Size = UDim2.new(1, -24, 0, expandedHeight - baseHeight - 12),
 		BackgroundTransparency = 1
 	}, container)
 
@@ -1482,9 +1345,7 @@ local function Accordion(parent, title, callback)
 	}, list)
 
 	local open = false
-	if container and head then
-		table.insert(AccordionRecords, {Container = container, Head = head})
-	end
+	table.insert(AccordionRecords, {Container = container, Head = head})
 
 	for _, colorName in ipairs(ColorNames) do
 		local button = New("TextButton", {
@@ -1500,45 +1361,30 @@ local function Accordion(parent, title, callback)
 
 		Corner(button, 8)
 
-		if button then
-			Connect(button.MouseEnter, function()
-				if button and button.Parent ~= nil then
-					TweenService:Create(button, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(60, 60, 70)}):Play()
-				end
-			end)
-			Connect(button.MouseLeave, function()
-				if button and button.Parent ~= nil then
-					TweenService:Create(button, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(44, 44, 50)}):Play()
-				end
-			end)
-			Connect(button.Activated, function()
-				if typeof(callback) == "function" then
-					callback(colorName)
-				end
-			end)
-		end
-	end
+		Connect(button.MouseEnter, function()
+			AnimateProperty(button, "BackgroundColor3", Color3.fromRGB(60, 60, 70), 0.2)
+		end)
+		Connect(button.MouseLeave, function()
+			AnimateProperty(button, "BackgroundColor3", Color3.fromRGB(44, 44, 50), 0.2)
+		end)
 
-	if head then
-		Connect(head.Activated, function()
-			open = not open
-			local targetHeight = open and expandedHeight or baseHeight
-
-			if container then
-				TweenService:Create(container, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
-					Size = UDim2.new(1, -6, 0, targetHeight)
-				}):Play()
-			end
-
-			head.Text = tostring(title or "") .. (open and "     ▲" or "     ▼")
-			DelayTracked(0, function()
-				if not Alive or not SettingsPage or not SettingsLayout then return end
-				SettingsPage.CanvasSize = UDim2.new(0, 0, 0, SettingsLayout.AbsoluteContentSize.Y + 16)
-			end)
+		Connect(button.Activated, function()
+			callback(colorName)
 		end)
 	end
 
-	return container
+	Connect(head.Activated, function()
+		open = not open
+		local targetHeight = open and expandedHeight or baseHeight
+
+		AnimateProperty(container, "Size", UDim2.new(1, -6, 0, targetHeight), 0.3, "QuartOut")
+
+		head.Text = title .. (open and "     ▲" or "     ▼")
+		DelayTracked(0, function()
+			if not Alive then return end
+			SettingsPage.CanvasSize = UDim2.new(0, 0, 0, SettingsLayout.AbsoluteContentSize.Y + 16)
+		end)
+	end)
 end
 
 Accordion(SettingsPage, "Outline Color", function(colorName)
@@ -1546,13 +1392,8 @@ Accordion(SettingsPage, "Outline Color", function(colorName)
 		RainbowOutline = true
 	else
 		RainbowOutline = false
-		local chosen = ColorValues[colorName]
-		if chosen then
-			OutlineColor = chosen
-			if MainStroke then
-				MainStroke.Color = OutlineColor
-			end
-		end
+		OutlineColor = ColorValues[colorName]
+		MainStroke.Color = OutlineColor
 	end
 end)
 
@@ -1561,31 +1402,28 @@ Accordion(SettingsPage, "Window Theme", function(colorName)
 		RainbowTheme = true
 	else
 		RainbowTheme = false
-		local chosenAccent = ColorValues[colorName]
-		if chosenAccent then
-			Accent = chosenAccent
-		end
+		Accent = ColorValues[colorName]
 		ApplyNormalTheme()
 
-		local background = ThemeColors[colorName] or Color3.fromRGB(24, 24, 28)
-		if Main then Main.BackgroundColor3 = background end
-		if Body then Body.BackgroundColor3 = background end
-		if FarmingTab then FarmingTab.BackgroundColor3 = Accent end
-		if EspTab then EspTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34) end
-		if SheriffTab then SheriffTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34) end
-		if MurdererTab then MurdererTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34) end
-		if TrollTab then TrollTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34) end
-		if FlingTab then FlingTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34) end
-		if SpawnGodlyTab then SpawnGodlyTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34) end
-		if FarmSpeedSliderFill then FarmSpeedSliderFill.BackgroundColor3 = Accent end
-		if TrollSliderFill then TrollSliderFill.BackgroundColor3 = Accent end
-		if EvilTrollSliderFill then EvilTrollSliderFill.BackgroundColor3 = Accent end
-		if SliderFill then SliderFill.BackgroundColor3 = Accent end
+		local background = ThemeColors[colorName]
+		Main.BackgroundColor3 = background
+		Body.BackgroundColor3 = background
+		FarmingTab.BackgroundColor3 = Accent
+		EspTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+		SheriffTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+		MurdererTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+		TrollTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+		FlingTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+		SpawnGodlyTab.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+		if FarmSpeedSliderFill then
+			FarmSpeedSliderFill.BackgroundColor3 = Accent
+		end
+		TrollSliderFill.BackgroundColor3 = Accent
+		EvilTrollSliderFill.BackgroundColor3 = Accent
+		SliderFill.BackgroundColor3 = Accent
 
 		for _, rec in ipairs(ActionButtonRecords) do
-			if rec and rec.Stroke then
-				rec.Stroke.Color = Accent
-			end
+			rec.Stroke.Color = Accent
 		end
 
 		for _, record in ipairs(ToggleRecords) do
@@ -1593,145 +1431,109 @@ Accordion(SettingsPage, "Window Theme", function(colorName)
 		end
 
 		for _, record in ipairs(AccordionRecords) do
-			if record and record.Head then
-				record.Head.TextColor3 = Color3.new(1, 1, 1)
-			end
+			record.Head.TextColor3 = Color3.new(1, 1, 1)
 		end
 
-		if MainStroke then
-			MainStroke.Color = OutlineColor
-		end
+		MainStroke.Color = OutlineColor
 		ApplyTransparency()
 	end
 end)
 
 local function ShowPage(pageName)
-	if FarmingPage then FarmingPage.Visible = (pageName == "Farming") end
-	if EspPage then EspPage.Visible = (pageName == "ESP") end
-	if SheriffPage then SheriffPage.Visible = (pageName == "Sheriff") end
-	if MurdererPage then MurdererPage.Visible = (pageName == "Murderer") end
-	if TrollPage then TrollPage.Visible = (pageName == "Troll") end
-	if FlingPage then FlingPage.Visible = (pageName == "Fling") end
-	if SpawnGodlyPage then SpawnGodlyPage.Visible = (pageName == "SpawnGodly") end
-	if SettingsPage then SettingsPage.Visible = (pageName == "Settings") end
+	FarmingPage.Visible = (pageName == "Farming")
+	EspPage.Visible = (pageName == "ESP")
+	SheriffPage.Visible = (pageName == "Sheriff")
+	MurdererPage.Visible = (pageName == "Murderer")
+	TrollPage.Visible = (pageName == "Troll")
+	FlingPage.Visible = (pageName == "Fling")
+	SpawnGodlyPage.Visible = (pageName == "SpawnGodly")
+	SettingsPage.Visible = (pageName == "Settings")
 
-	if Sidebar then Sidebar.Visible = true end
-	if Content then
-		Content.Position = UDim2.fromOffset(130, 0)
-		Content.Size = UDim2.new(1, -130, 1, 0)
-	end
+	Sidebar.Visible = true
+	Content.Position = UDim2.fromOffset(130, 0)
+	Content.Size = UDim2.new(1, -130, 1, 0)
 
-	local tabMap = {
-		[FarmingTab] = "Farming",
-		[EspTab] = "ESP",
-		[SheriffTab] = "Sheriff",
-		[MurdererTab] = "Murderer",
-		[TrollTab] = "Troll",
-		[FlingTab] = "Fling",
-		[SpawnGodlyTab] = "SpawnGodly",
-	}
-	for btn, expectedName in pairs(tabMap) do
-		if btn then
-			TweenService:Create(btn, TweenInfo.new(0.2), {
-				BackgroundColor3 = (pageName == expectedName) and Accent or Color3.fromRGB(28, 28, 34)
-			}):Play()
-		end
-	end
+	AnimateProperty(FarmingTab, "BackgroundColor3", (pageName == "Farming") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
+	AnimateProperty(EspTab, "BackgroundColor3", (pageName == "ESP") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
+	AnimateProperty(SheriffTab, "BackgroundColor3", (pageName == "Sheriff") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
+	AnimateProperty(MurdererTab, "BackgroundColor3", (pageName == "Murderer") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
+	AnimateProperty(TrollTab, "BackgroundColor3", (pageName == "Troll") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
+	AnimateProperty(FlingTab, "BackgroundColor3", (pageName == "Fling") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
+	AnimateProperty(SpawnGodlyTab, "BackgroundColor3", (pageName == "SpawnGodly") and Accent or Color3.fromRGB(28, 28, 34), 0.2)
 end
 
-if FarmingTab then Connect(FarmingTab.Activated, function() ShowPage("Farming") end) end
-if EspTab then Connect(EspTab.Activated, function() ShowPage("ESP") end) end
-if SheriffTab then Connect(SheriffTab.Activated, function() ShowPage("Sheriff") end) end
-if MurdererTab then Connect(MurdererTab.Activated, function() ShowPage("Murderer") end) end
-if TrollTab then Connect(TrollTab.Activated, function() ShowPage("Troll") end) end
-if FlingTab then Connect(FlingTab.Activated, function() ShowPage("Fling") end) end
-if SpawnGodlyTab then Connect(SpawnGodlyTab.Activated, function() ShowPage("SpawnGodly") end) end
+Connect(FarmingTab.Activated, function() ShowPage("Farming") end)
+Connect(EspTab.Activated, function() ShowPage("ESP") end)
+Connect(SheriffTab.Activated, function() ShowPage("Sheriff") end)
+Connect(MurdererTab.Activated, function() ShowPage("Murderer") end)
+Connect(TrollTab.Activated, function() ShowPage("Troll") end)
+Connect(FlingTab.Activated, function() ShowPage("Fling") end)
+Connect(SpawnGodlyTab.Activated, function() ShowPage("SpawnGodly") end)
 
 local settingsOpen = false
-if SettingsButton then
-	Connect(SettingsButton.Activated, function()
-		settingsOpen = not settingsOpen
-		if settingsOpen then
-			ShowPage("Settings")
-		else
-			ShowPage("Farming")
-		end
-	end)
-end
+Connect(SettingsButton.Activated, function()
+	settingsOpen = not settingsOpen
+	if settingsOpen then
+		ShowPage("Settings")
+	else
+		ShowPage("Farming")
+	end
+end)
 
 local minimized = false
 local function SetMinimized(state)
-	minimized = not not state
-	if not Main then return end
+	minimized = state
 	if minimized then
-		if Body then Body.Visible = true end
-		TweenService:Create(Main, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
-			Size = UDim2.fromOffset(480, 54)
-		}):Play()
+		Body.Visible = true
+		AnimateProperty(Main, "Size", UDim2.fromOffset(480, 54), 0.35, "QuartOut")
 		DelayTracked(0.25, function()
-			if Alive and minimized and Body then
-				Body.Visible = false
-			end
+			if Alive and minimized then Body.Visible = false end
 		end)
 	else
-		if Body then Body.Visible = true end
-		TweenService:Create(Main, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
-			Size = UDim2.fromOffset(480, 390)
-		}):Play()
+		Body.Visible = true
+		AnimateProperty(Main, "Size", UDim2.fromOffset(480, 390), 0.35, "QuartOut")
 	end
 end
 
-if MinimizeButton then
-	Connect(MinimizeButton.Activated, function()
-		SetMinimized(not minimized)
-	end)
-end
-
-local function IsKnifeTool(item)
-	if not SafeIsA(item, "Tool") or item.Parent == nil then return false end
-	return item.Name == "Knife" or item:GetAttribute("IsKnife") == true
-end
-
-local function IsGunTool(item)
-	if not SafeIsA(item, "Tool") or item.Parent == nil then return false end
-	return item.Name == "Gun" or item:GetAttribute("IsGun") == true
-end
+Connect(MinimizeButton.Activated, function()
+	SetMinimized(not minimized)
+end)
 
 local function PlayerHasKnife(p)
-	if not p or p.Parent == nil then return false end
-	local char = p.Character
-	if char and char.Parent ~= nil then
-		for _, item in ipairs(char:GetChildren()) do
-			if IsKnifeTool(item) then
+	if p.Character then
+		for _, item in ipairs(p.Character:GetChildren()) do
+			if item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true) then
 				return true
 			end
 		end
 	end
+
 	local backpack = p:FindFirstChildOfClass("Backpack")
 	if backpack then
 		for _, item in ipairs(backpack:GetChildren()) do
-			if IsKnifeTool(item) then
+			if item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true) then
 				return true
 			end
 		end
 	end
+
 	return false
 end
 
 local function GetGunState()
-	local char = Player and Player.Character
-	if char and char.Parent ~= nil then
+	local char = Player.Character
+	if char then
 		for _, item in ipairs(char:GetChildren()) do
-			if IsGunTool(item) then
+			if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
 				return "Equipped", item
 			end
 		end
 	end
 
-	local backpack = Player and Player:FindFirstChildOfClass("Backpack")
+	local backpack = Player:FindFirstChildOfClass("Backpack")
 	if backpack then
 		for _, item in ipairs(backpack:GetChildren()) do
-			if IsGunTool(item) then
+			if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
 				return "Backpack", item
 			end
 		end
@@ -1741,19 +1543,17 @@ local function GetGunState()
 end
 
 local function FindGunTool()
-	local char = Player and Player.Character
-	if char and char.Parent ~= nil then
-		for _, item in ipairs(char:GetChildren()) do
-			if IsGunTool(item) then
-				return item, true
-			end
+	if not Player.Character then return nil, false end
+	for _, item in ipairs(Player.Character:GetChildren()) do
+		if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
+			return item, true
 		end
 	end
 
-	local backpack = Player and Player:FindFirstChildOfClass("Backpack")
+	local backpack = Player:FindFirstChildOfClass("Backpack")
 	if backpack then
 		for _, item in ipairs(backpack:GetChildren()) do
-			if IsGunTool(item) then
+			if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
 				return item, false
 			end
 		end
@@ -1763,11 +1563,9 @@ local function FindGunTool()
 end
 
 local function HasGun(p)
-	if not p or p.Parent == nil then return false end
-	local char = p.Character
-	if char and char.Parent ~= nil then
-		for _, item in ipairs(char:GetChildren()) do
-			if IsGunTool(item) then
+	if p.Character then
+		for _, item in ipairs(p.Character:GetChildren()) do
+			if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
 				return true
 			end
 		end
@@ -1775,7 +1573,7 @@ local function HasGun(p)
 	local backpack = p:FindFirstChildOfClass("Backpack")
 	if backpack then
 		for _, item in ipairs(backpack:GetChildren()) do
-			if IsGunTool(item) then
+			if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
 				return true
 			end
 		end
@@ -1784,11 +1582,9 @@ local function HasGun(p)
 end
 
 local function IsHoldingKnife(p)
-	if not p or p.Parent == nil then return false end
-	local char = p.Character
-	if not char or char.Parent == nil then return false end
-	for _, item in ipairs(char:GetChildren()) do
-		if IsKnifeTool(item) then
+	if not p.Character then return false end
+	for _, item in ipairs(p.Character:GetChildren()) do
+		if item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true) then
 			return true
 		end
 	end
@@ -1797,7 +1593,7 @@ end
 
 local function IsSheriffDead()
 	for _, entry in pairs(RoundRolesCache) do
-		if type(entry) == "table" and entry.Role == "Sheriff" and entry.Dead then
+		if entry.Role == "Sheriff" and entry.Dead then
 			return true
 		end
 	end
@@ -1805,14 +1601,12 @@ local function IsSheriffDead()
 end
 
 local function HasAnyAliveHero()
-	for p in pairs(HeroPlayers) do
-		if p and p.Parent ~= nil and p.Name then
-			local entry = RoundRolesCache[p.Name]
-			if entry and not entry.Dead and (entry.Role == "Innocent" or entry.Role == "Hero") then
-				local _, _, hum = GetCharParts(p)
-				if not hum or hum.Health > 0 then
-					return true
-				end
+	for p, _ in pairs(HeroPlayers) do
+		local entry = RoundRolesCache[p.Name]
+		if p and p.Parent and entry and not entry.Dead and (entry.Role == "Innocent" or entry.Role == "Hero") then
+			local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+			if not hum or hum.Health > 0 then
+				return true
 			end
 		end
 	end
@@ -1820,29 +1614,23 @@ local function HasAnyAliveHero()
 end
 
 local function SyncHeroStates()
-	for p in pairs(HeroPlayers) do
-		if not p or p.Parent == nil or not p.Name then
+	for p, _ in pairs(HeroPlayers) do
+		local entry = RoundRolesCache[p.Name]
+		local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+		local isDeadChar = hum and hum.Health <= 0
+		if not p.Parent or not entry or entry.Dead or isDeadChar or (entry.Role ~= "Innocent" and entry.Role ~= "Hero") then
 			HeroPlayers[p] = nil
-		else
-			local entry = RoundRolesCache[p.Name]
-			local _, _, hum = GetCharParts(p)
-			local isDeadChar = hum and hum.Health <= 0
-			if not entry or entry.Dead or isDeadChar or (entry.Role ~= "Innocent" and entry.Role ~= "Hero") then
-				HeroPlayers[p] = nil
-			end
 		end
 	end
 
 	if IsSheriffDead() and not HasAnyAliveHero() then
 		for _, p in ipairs(Players:GetPlayers()) do
-			if p and p.Parent ~= nil and p.Name then
-				local entry = RoundRolesCache[p.Name]
-				if entry and not entry.Dead and entry.Role == "Innocent" and HasGun(p) then
-					local _, _, hum = GetCharParts(p)
-					if not hum or hum.Health > 0 then
-						HeroPlayers[p] = true
-						break
-					end
+			local entry = RoundRolesCache[p.Name]
+			if entry and not entry.Dead and entry.Role == "Innocent" and HasGun(p) then
+				local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+				if not hum or hum.Health > 0 then
+					HeroPlayers[p] = true
+					break
 				end
 			end
 		end
@@ -1850,7 +1638,6 @@ local function SyncHeroStates()
 end
 
 GetPlayerRole = function(p)
-	if not p or not p.Name then return nil end
 	local entry = RoundRolesCache[p.Name]
 	if entry and entry.Dead then
 		HeroPlayers[p] = nil
@@ -1876,21 +1663,24 @@ GetPlayerRole = function(p)
 end
 
 local function IsPlayerAliveInRound()
-	if not Player or not Player.Name then return false end
 	local entry = RoundRolesCache[Player.Name]
-	if not entry or entry.Dead == true then
+	if not entry then
 		return false
 	end
-	return type(entry.Role) == "string" and entry.Role ~= ""
+	if entry.Dead == true then
+		return false
+	end
+	return entry.Role ~= nil and entry.Role ~= ""
 end
 
 FindKnifeMurdererTarget = function()
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p and p ~= Player and p.Parent ~= nil and PlayerHasKnife(p) then
-			local char, hrp, hum = GetCharParts(p)
-			if char and (not hum or hum.Health > 0) then
-				local targetPart = hrp or char:FindFirstChild("Head")
-				if SafeIsA(targetPart, "BasePart") and targetPart.Parent ~= nil then
+		if p ~= Player and p.Character and PlayerHasKnife(p) then
+			local hum = p.Character:FindFirstChildOfClass("Humanoid")
+			if not hum or hum.Health > 0 then
+				local targetPart = p.Character:FindFirstChild("HumanoidRootPart")
+					or p.Character:FindFirstChild("Head")
+				if targetPart and targetPart:IsA("BasePart") then
 					return p, targetPart
 				end
 			end
@@ -1900,21 +1690,20 @@ FindKnifeMurdererTarget = function()
 end
 
 local function GetMurdererAimPart(char)
-	if not char or char.Parent == nil then return nil end
-	local part = char:FindFirstChild("UpperTorso")
+	if not char then return nil end
+	return char:FindFirstChild("UpperTorso")
 		or char:FindFirstChild("Torso")
 		or char:FindFirstChild("HumanoidRootPart")
 		or char:FindFirstChild("Head")
-	return SafeIsA(part, "BasePart") and part or nil
 end
 
 local function FindMurdererShootTarget()
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p and p ~= Player and p.Parent ~= nil and GetPlayerRole(p) == "Murderer" then
-			local char, _, hum = GetCharParts(p)
-			if char and (not hum or hum.Health > 0) then
-				local targetPart = GetMurdererAimPart(char)
-				if targetPart and targetPart.Parent ~= nil then
+		if p ~= Player and p.Character and GetPlayerRole(p) == "Murderer" then
+			local hum = p.Character:FindFirstChildOfClass("Humanoid")
+			if not hum or hum.Health > 0 then
+				local targetPart = GetMurdererAimPart(p.Character)
+				if targetPart and targetPart:IsA("BasePart") then
 					return p, targetPart
 				end
 			end
@@ -1926,16 +1715,16 @@ end
 
 local function FindSheriffOrHeroTarget()
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p and p ~= Player and p.Parent ~= nil then
+		if p ~= Player and p.Character then
 			local role = GetPlayerRole(p)
 			if role == "Sheriff" or role == "Hero" then
-				local char, hrp, hum = GetCharParts(p)
-				if char and (not hum or hum.Health > 0) then
-					local targetPart = hrp
-						or char:FindFirstChild("UpperTorso")
-						or char:FindFirstChild("Torso")
-						or char:FindFirstChild("Head")
-					if SafeIsA(targetPart, "BasePart") and targetPart.Parent ~= nil then
+				local hum = p.Character:FindFirstChildOfClass("Humanoid")
+				if not hum or hum.Health > 0 then
+					local targetPart = p.Character:FindFirstChild("HumanoidRootPart")
+						or p.Character:FindFirstChild("UpperTorso")
+						or p.Character:FindFirstChild("Torso")
+						or p.Character:FindFirstChild("Head")
+					if targetPart and targetPart:IsA("BasePart") then
 						return p, targetPart
 					end
 				end
@@ -1944,13 +1733,14 @@ local function FindSheriffOrHeroTarget()
 	end
 
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p and p ~= Player and p.Parent ~= nil and p.Name and HasGun(p) then
+		if p ~= Player and p.Character and HasGun(p) then
 			local entry = RoundRolesCache[p.Name]
 			if not entry or entry.Dead ~= true then
-				local char, hrp, hum = GetCharParts(p)
-				if char and (not hum or hum.Health > 0) then
-					local targetPart = hrp or char:FindFirstChild("Head")
-					if SafeIsA(targetPart, "BasePart") and targetPart.Parent ~= nil then
+				local hum = p.Character:FindFirstChildOfClass("Humanoid")
+				if not hum or hum.Health > 0 then
+					local targetPart = p.Character:FindFirstChild("HumanoidRootPart")
+						or p.Character:FindFirstChild("Head")
+					if targetPart and targetPart:IsA("BasePart") then
 						return p, targetPart
 					end
 				end
@@ -1962,29 +1752,23 @@ local function FindSheriffOrHeroTarget()
 end
 
 local function ComputePredictedTargetPosition(targetPart, originPos)
-	if not SafeIsA(targetPart, "BasePart") or targetPart.Parent == nil then
-		return originPos or Vector3.zero
-	end
 	local basePos = targetPart.Position
-	local vel = Vector3.zero
-	pcall(function()
-		vel = targetPart.AssemblyLinearVelocity or Vector3.zero
-	end)
-	local dist = (basePos - (originPos or basePos)).Magnitude
+	local vel = targetPart.AssemblyLinearVelocity or Vector3.zero
+	local dist = (basePos - originPos).Magnitude
 	local leadTime = math.clamp(dist / 160, 0, 0.16)
 	return basePos + (vel * leadTime)
 end
 
 local function FindMurdererFlingTarget()
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p and p ~= Player and p.Parent ~= nil and GetPlayerRole(p) == "Murderer" then
-			local char, hrp, hum = GetCharParts(p)
-			if char and (not hum or hum.Health > 0) then
-				local targetPart = hrp
-					or char:FindFirstChild("Torso")
-					or char:FindFirstChild("UpperTorso")
-					or char:FindFirstChild("Head")
-				if SafeIsA(targetPart, "BasePart") and targetPart.Parent ~= nil then
+		if p ~= Player and p.Character and GetPlayerRole(p) == "Murderer" then
+			local hum = p.Character:FindFirstChildOfClass("Humanoid")
+			if not hum or hum.Health > 0 then
+				local targetPart = p.Character:FindFirstChild("HumanoidRootPart")
+					or p.Character:FindFirstChild("Torso")
+					or p.Character:FindFirstChild("UpperTorso")
+					or p.Character:FindFirstChild("Head")
+				if targetPart and targetPart:IsA("BasePart") then
 					return p, targetPart
 				end
 			end
@@ -2000,15 +1784,14 @@ local function FindMurdererFlingTarget()
 end
 
 local function GetFlingRootPart(character)
-	if not character or character.Parent == nil then return nil end
+	if not character then return nil end
 	local hrp = character:FindFirstChild("HumanoidRootPart")
-	if SafeIsA(hrp, "BasePart") then
+	if hrp and hrp:IsA("BasePart") then
 		return hrp
 	end
-	local fallback = character:FindFirstChild("UpperTorso")
+	return character:FindFirstChild("UpperTorso")
 		or character:FindFirstChild("Torso")
 		or character:FindFirstChild("Head")
-	return SafeIsA(fallback, "BasePart") and fallback or nil
 end
 
 local function PulseTouchWithTarget(char, targetChar)
@@ -2017,7 +1800,7 @@ local function PulseTouchWithTarget(char, targetChar)
 	end
 	local myRoot = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
 	local enemyRoot = targetChar:FindFirstChild("HumanoidRootPart") or targetChar:FindFirstChildWhichIsA("BasePart")
-	if SafeIsA(myRoot, "BasePart") and SafeIsA(enemyRoot, "BasePart") then
+	if myRoot and enemyRoot then
 		pcall(function()
 			firetouchinterest(myRoot, enemyRoot, 0)
 			firetouchinterest(myRoot, enemyRoot, 1)
@@ -2026,18 +1809,13 @@ local function PulseTouchWithTarget(char, targetChar)
 end
 
 local function GetGunRaycastOrigin(gunTool, hrp)
-	if gunTool and gunTool.Parent ~= nil then
+	if gunTool then
 		local attach = gunTool:FindFirstChild("GunRaycastAttachment", true)
-		if SafeIsA(attach, "Attachment") then
-			local ok, cf = pcall(function()
-				return attach.WorldCFrame
-			end)
-			if ok and typeof(cf) == "CFrame" then
-				return cf
-			end
+		if attach and attach:IsA("Attachment") then
+			return attach.WorldCFrame
 		end
 	end
-	if SafeIsA(hrp, "BasePart") and hrp.Parent ~= nil then
+	if hrp then
 		return hrp.CFrame
 	end
 	return CFrame.identity
@@ -2047,7 +1825,7 @@ local lastEquipTick = 0
 local lastShootTick = 0
 
 UpdateAimbotState = function(allowEquip)
-	if not Alive or not Crosshair or Crosshair.Parent == nil then return nil, false end
+	if not Alive or not Crosshair then return nil, false end
 
 	if not AimbotSettings.Enabled then
 		Crosshair.Visible = false
@@ -2060,13 +1838,11 @@ UpdateAimbotState = function(allowEquip)
 		return gunTool, true
 	elseif gunLocation == "Backpack" then
 		Crosshair.Visible = false
-		if allowEquip and gunTool and gunTool.Parent ~= nil then
-			local _, _, hum = GetCharParts(Player)
-			if IsAliveHumanoid(hum) and (tick() - lastEquipTick >= 0.35) then
+		if allowEquip and gunTool and Player.Character then
+			local hum = Player.Character:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 and (tick() - lastEquipTick >= 0.35) then
 				lastEquipTick = tick()
-				pcall(function()
-					hum:EquipTool(gunTool)
-				end)
+				hum:EquipTool(gunTool)
 			end
 		end
 		return gunTool, false
@@ -2078,10 +1854,9 @@ end
 
 local function GetSelectedTrollHead()
 	local target = TrollSettings.TargetPlayer
-	if not target or target.Parent == nil then
-		target = nil
+	if not target then
 		for _, p in ipairs(Players:GetPlayers()) do
-			if p and p ~= Player and p.Parent ~= nil and GetPlayerRole(p) == "Murderer" then
+			if p ~= Player and GetPlayerRole(p) == "Murderer" and p.Character then
 				target = p
 				break
 			end
@@ -2092,10 +1867,9 @@ local function GetSelectedTrollHead()
 		end
 	end
 
-	if target and target ~= Player and target.Parent ~= nil then
-		local char = target.Character
-		local head = char and char:FindFirstChild("Head")
-		if SafeIsA(head, "BasePart") and head.Parent ~= nil then
+	if target and target ~= Player and target.Parent and target.Character then
+		local head = target.Character:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then
 			return head
 		end
 	end
@@ -2108,9 +1882,25 @@ local savedAnimateDisabled = nil
 local smilePhase = 0
 local evilPhase = 0
 
-local function ApplyStaticModelState(char, hum)
-	if not char or char.Parent == nil or not IsAliveHumanoid(hum) then return end
+local function BlockManualControl(hum)
+	if not hum then return end
 	CaptureJumpState(hum)
+	hum.PlatformStand = true
+	hum.AutoRotate = false
+	hum.WalkSpeed = 0
+	hum.JumpPower = 0
+	hum.JumpHeight = 0
+
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if animator then
+		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+			track:Stop(0)
+		end
+	end
+end
+
+local function ApplyStaticModelState(char, hum)
+	if not char or not hum then return end
 
 	if not staticModelActive then
 		staticModelActive = true
@@ -2118,37 +1908,18 @@ local function ApplyStaticModelState(char, hum)
 		for _, part in ipairs(char:GetDescendants()) do
 			if part:IsA("BasePart") then
 				savedPartCollisions[part] = part.CanCollide
-				pcall(function()
-					part.CanCollide = false
-				end)
+				part.CanCollide = false
 			end
 		end
 
 		local animateScript = char:FindFirstChild("Animate")
 		if animateScript and animateScript:IsA("LocalScript") then
 			savedAnimateDisabled = animateScript.Disabled
-			pcall(function()
-				animateScript.Disabled = true
-			end)
+			animateScript.Disabled = true
 		end
 	end
 
-	pcall(function()
-		hum.PlatformStand = true
-		hum.AutoRotate = false
-		hum.WalkSpeed = 0
-		hum.JumpPower = 0
-		hum.JumpHeight = 0
-
-		local animator = hum:FindFirstChildOfClass("Animator")
-		if animator then
-			for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-				pcall(function()
-					track:Stop(0)
-				end)
-			end
-		end
-	end)
+	BlockManualControl(hum)
 end
 
 RestoreStaticModelState = function()
@@ -2157,29 +1928,24 @@ RestoreStaticModelState = function()
 	smilePhase = 0
 	evilPhase = 0
 
-	local char, _, hum = GetCharParts(Player)
-	if char and char.Parent ~= nil then
+	local char = Player.Character
+	if char then
 		for part, wasCollidable in pairs(savedPartCollisions) do
-			if part and part.Parent ~= nil then
-				pcall(function()
-					part.CanCollide = wasCollidable
-				end)
+			if part and part.Parent then
+				part.CanCollide = wasCollidable
 			end
 		end
 
 		local animateScript = char:FindFirstChild("Animate")
 		if animateScript and animateScript:IsA("LocalScript") and savedAnimateDisabled ~= nil then
-			pcall(function()
-				animateScript.Disabled = savedAnimateDisabled
-			end)
+			animateScript.Disabled = savedAnimateDisabled
 		end
 
-		if hum and hum.Parent ~= nil then
-			pcall(function()
-				hum.PlatformStand = false
-				hum.AutoRotate = true
-				hum.WalkSpeed = BASE_SPEED
-			end)
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum.PlatformStand = false
+			hum.AutoRotate = true
+			hum.WalkSpeed = BASE_SPEED
 			RestoreJumpState(hum)
 		end
 	end
@@ -2189,38 +1955,38 @@ RestoreStaticModelState = function()
 end
 
 local function GetCycleAngularSpeed(speedValue)
-	local val = tonumber(speedValue) or BASE_SPEED
 	local baseRate = 6.0
-	if val <= BASE_SPEED then
-		local ratio = math.clamp(val / BASE_SPEED, 0.05, 1)
+	if speedValue <= BASE_SPEED then
+		local ratio = math.clamp(speedValue / BASE_SPEED, 0.05, 1)
 		return baseRate * ratio
 	else
-		local bonus = (val - BASE_SPEED) / (MAX_SPEED - BASE_SPEED)
+		local bonus = (speedValue - BASE_SPEED) / (MAX_SPEED - BASE_SPEED)
 		return baseRate * (1 + (bonus * 3.0))
 	end
 end
 
 local function UpdateTrollModes(dt, advancePhase)
 	local anyEnabled = TrollSettings.SmileEnabled or TrollSettings.EvilSmileEnabled
-	local char, myHRP, myHum = GetCharParts(Player)
-	if not anyEnabled or not char or not myHRP or not IsAliveHumanoid(myHum) then
+	if not anyEnabled or not Player.Character then
 		if staticModelActive then
 			RestoreStaticModelState()
 		end
 		return
 	end
 
+	local myHRP = Player.Character:FindFirstChild("HumanoidRootPart")
+	local myHum = Player.Character:FindFirstChildOfClass("Humanoid")
 	local targetHead = GetSelectedTrollHead()
-	if not targetHead or targetHead.Parent == nil then
+	if not myHRP or not myHum or not targetHead then
 		if staticModelActive then
 			RestoreStaticModelState()
 		end
 		return
 	end
 
-	ApplyStaticModelState(char, myHum)
+	ApplyStaticModelState(Player.Character, myHum)
 
-	local stepDt = math.clamp(tonumber(dt) or (1 / 60), 0, 0.1)
+	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
 	local activeCFrame = nil
 
 	if TrollSettings.EvilSmileEnabled then
@@ -2230,8 +1996,7 @@ local function UpdateTrollModes(dt, advancePhase)
 		end
 
 		local pullBackOffset = ((1 - math.cos(evilPhase)) * 0.5) * 1.0
-		local lookVec = targetHead.CFrame.LookVector
-		local flatLook = Vector3.new(lookVec.X, 0, lookVec.Z)
+		local flatLook = Vector3.new(targetHead.CFrame.LookVector.X, 0, targetHead.CFrame.LookVector.Z)
 		if flatLook.Magnitude < 0.001 then
 			flatLook = Vector3.new(0, 0, -1)
 		else
@@ -2250,8 +2015,7 @@ local function UpdateTrollModes(dt, advancePhase)
 		end
 
 		local pullOutOffset = ((1 - math.cos(smilePhase)) * 0.5) * 1.0
-		local lookVec = targetHead.CFrame.LookVector
-		local flatLook = Vector3.new(lookVec.X, 0, lookVec.Z)
+		local flatLook = Vector3.new(targetHead.CFrame.LookVector.X, 0, targetHead.CFrame.LookVector.Z)
 		if flatLook.Magnitude < 0.001 then
 			flatLook = Vector3.new(0, 0, -1)
 		else
@@ -2264,12 +2028,10 @@ local function UpdateTrollModes(dt, advancePhase)
 		activeCFrame = CFrame.lookAt(headLevelPos, lookTargetPos)
 	end
 
-	if activeCFrame and myHRP and myHRP.Parent ~= nil then
-		pcall(function()
-			myHRP.AssemblyLinearVelocity = Vector3.zero
-			myHRP.AssemblyAngularVelocity = Vector3.zero
-			myHRP.CFrame = activeCFrame
-		end)
+	if activeCFrame then
+		myHRP.AssemblyLinearVelocity = Vector3.zero
+		myHRP.AssemblyAngularVelocity = Vector3.zero
+		myHRP.CFrame = activeCFrame
 	end
 end
 
@@ -2291,40 +2053,32 @@ local function ClearLockedCoin()
 end
 
 local function StopCoinAnimations(hum)
-	if not SafeIsA(hum, "Humanoid") then return end
-	pcall(function()
-		local animator = hum:FindFirstChildOfClass("Animator")
-		if animator then
-			for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-				pcall(function()
-					track:Stop(0)
-				end)
-			end
+	if not hum then return end
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if animator then
+		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+			track:Stop(0)
 		end
-	end)
+	end
 end
 
 local function ZeroCharacterMomentum(char, hrp)
-	if SafeIsA(hrp, "BasePart") and hrp.Parent ~= nil then
-		pcall(function()
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-		end)
+	if hrp and hrp:IsA("BasePart") then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
 	end
-	if char and char.Parent ~= nil then
+	if char then
 		for _, part in ipairs(char:GetDescendants()) do
 			if part:IsA("BasePart") then
-				pcall(function()
-					part.AssemblyLinearVelocity = Vector3.zero
-					part.AssemblyAngularVelocity = Vector3.zero
-				end)
+				part.AssemblyLinearVelocity = Vector3.zero
+				part.AssemblyAngularVelocity = Vector3.zero
 			end
 		end
 	end
 end
 
 local function ApplyCoinFlightBodyNoClip(char)
-	if not char or char.Parent == nil then return end
+	if not char then return end
 	if not coinFlightNoClipActive then
 		coinFlightNoClipActive = true
 		table.clear(coinFlightCollisions)
@@ -2333,9 +2087,7 @@ local function ApplyCoinFlightBodyNoClip(char)
 		local animateScript = char:FindFirstChild("Animate")
 		if animateScript and animateScript:IsA("LocalScript") then
 			coinFlightAnimateState = animateScript.Disabled
-			pcall(function()
-				animateScript.Disabled = true
-			end)
+			animateScript.Disabled = true
 		end
 	end
 
@@ -2344,9 +2096,7 @@ local function ApplyCoinFlightBodyNoClip(char)
 			if coinFlightCollisions[part] == nil then
 				coinFlightCollisions[part] = part.CanCollide
 			end
-			pcall(function()
-				part.CanCollide = false
-			end)
+			part.CanCollide = false
 			if part.Name ~= "HumanoidRootPart" and coinFlightMassless[part] == nil then
 				coinFlightMassless[part] = part.Massless
 				pcall(function()
@@ -2361,17 +2111,15 @@ local function RestoreCoinFlightBodyCollision(char)
 	if not coinFlightNoClipActive then return end
 	coinFlightNoClipActive = false
 
-	if char and char.Parent ~= nil then
+	if char then
 		for part, wasCollidable in pairs(coinFlightCollisions) do
-			if part and part.Parent ~= nil then
-				pcall(function()
-					part.CanCollide = wasCollidable
-				end)
+			if part and part.Parent then
+				part.CanCollide = wasCollidable
 			end
 		end
 
 		for part, wasMassless in pairs(coinFlightMassless) do
-			if part and part.Parent ~= nil then
+			if part and part.Parent then
 				pcall(function()
 					part.Massless = wasMassless
 				end)
@@ -2380,9 +2128,7 @@ local function RestoreCoinFlightBodyCollision(char)
 
 		local animateScript = char:FindFirstChild("Animate")
 		if animateScript and animateScript:IsA("LocalScript") and coinFlightAnimateState ~= nil then
-			pcall(function()
-				animateScript.Disabled = coinFlightAnimateState
-			end)
+			animateScript.Disabled = coinFlightAnimateState
 		end
 	end
 
@@ -2392,12 +2138,12 @@ local function RestoreCoinFlightBodyCollision(char)
 end
 
 local function LockCharacterPhysicsForFlight(char, hrp, hum)
-	if IsAliveHumanoid(hum) then
+	if hum then
 		CaptureJumpState(hum)
+		hum.AutoRotate = false
+		hum.PlatformStand = false
+		hum.Sit = false
 		pcall(function()
-			hum.AutoRotate = false
-			hum.PlatformStand = false
-			hum.Sit = false
 			hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
 			hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
 			hum:SetStateEnabled(Enum.HumanoidStateType.GettingUp, false)
@@ -2410,12 +2156,10 @@ end
 
 local function RestoreCharacterPhysicsAfterFlight(char, hum)
 	RestoreCoinFlightBodyCollision(char)
-	if IsAliveHumanoid(hum) then
-		pcall(function()
-			hum.AutoRotate = true
-			hum.PlatformStand = false
-			hum.WalkSpeed = BASE_SPEED
-		end)
+	if hum then
+		hum.AutoRotate = true
+		hum.PlatformStand = false
+		hum.WalkSpeed = BASE_SPEED
 		RestoreJumpState(hum)
 		pcall(function()
 			hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
@@ -2439,11 +2183,11 @@ StopTargetedFling = function()
 	FlingActionState.StartedAt = 0
 	FlingActionState.Phase = 0
 
-	local char, hrp, hum = GetCharParts(Player)
-	if typeof(anchor) == "CFrame" and hrp and hrp.Parent ~= nil then
-		pcall(function()
-			hrp.CFrame = anchor
-		end)
+	local char = Player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if anchor and hrp and hrp.Parent then
+		hrp.CFrame = anchor
 		ZeroCharacterMomentum(char, hrp)
 	end
 	if char and hum then
@@ -2456,56 +2200,45 @@ local function UpdateTargetedFling(char, hrp, hum, dt)
 		return false
 	end
 
-	local elapsed = tick() - (FlingActionState.StartedAt or tick())
+	local elapsed = tick() - FlingActionState.StartedAt
 	if elapsed > 1.9 then
 		StopTargetedFling()
 		return false
 	end
 
-	local targetPlayer
+	local targetPlayer, _
 	if FlingActionState.Mode == "SheriffHero" then
-		targetPlayer = FindSheriffOrHeroTarget()
+		targetPlayer, _ = FindSheriffOrHeroTarget()
 	elseif FlingActionState.Mode == "Murderer" then
-		targetPlayer = FindMurdererFlingTarget()
+		targetPlayer, _ = FindMurdererFlingTarget()
 	end
 
 	local targetChar = targetPlayer and targetPlayer.Character
 	local targetPart = GetFlingRootPart(targetChar)
 	local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
 
-	if not targetPlayer or not targetPart or targetPart.Parent == nil or (targetHum and targetHum.Health <= 0) then
+	if not targetPlayer or not targetPart or not targetPart.Parent or (targetHum and targetHum.Health <= 0) then
 		if elapsed > 0.25 then
 			StopTargetedFling()
 		end
 		return false
 	end
 
-	local stepDt = math.clamp(tonumber(dt) or (1 / 60), 0, 0.1)
-	FlingActionState.Phase = ((FlingActionState.Phase or 0) + stepDt * 180) % (math.pi * 2)
+	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
+	FlingActionState.Phase = (FlingActionState.Phase + stepDt * 180) % (math.pi * 2)
 
 	RestoreCoinFlightBodyCollision(char)
-	if char and char.Parent ~= nil then
-		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") then
-				pcall(function()
-					part.CanCollide = true
-				end)
-			end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.CanCollide = true
 		end
 	end
 
-	if IsAliveHumanoid(hum) then
-		pcall(function()
-			hum.AutoRotate = false
-			hum.PlatformStand = false
-		end)
-		StopCoinAnimations(hum)
-	end
+	hum.AutoRotate = false
+	hum.PlatformStand = false
+	StopCoinAnimations(hum)
 
-	local targetVel = Vector3.zero
-	pcall(function()
-		targetVel = targetPart.AssemblyLinearVelocity or Vector3.zero
-	end)
+	local targetVel = targetPart.AssemblyLinearVelocity or Vector3.zero
 	local leadPos = targetPart.Position + (targetVel * 0.06)
 
 	local strikeStep = math.floor(elapsed * 32) % 4
@@ -2528,14 +2261,11 @@ local function UpdateTargetedFling(char, hrp, hum, dt)
 	end
 
 	local angle = FlingActionState.Phase
-	if hrp and hrp.Parent ~= nil then
-		pcall(function()
-			hrp.CFrame = CFrame.new(leadPos + strikeOffset)
-				* CFrame.Angles(angle * 8, angle * 9, angle * 8)
-			hrp.AssemblyAngularVelocity = Vector3.new(35000, 35000, 35000)
-			hrp.AssemblyLinearVelocity = strikeVelocity
-		end)
-	end
+	hrp.CFrame = CFrame.new(leadPos + strikeOffset)
+		* CFrame.Angles(angle * 8, angle * 9, angle * 8)
+
+	hrp.AssemblyAngularVelocity = Vector3.new(35000, 35000, 35000)
+	hrp.AssemblyLinearVelocity = strikeVelocity
 
 	PulseTouchWithTarget(char, targetChar)
 
@@ -2547,8 +2277,9 @@ StopCoinFarmFlight = function()
 	flingPhase = 0
 	killAllAnchorCFrame = nil
 	lastKnifeAttackTick = 0
-	local char, _, hum = GetCharParts(Player)
+	local char = Player.Character
 	if char then
+		local hum = char:FindFirstChildOfClass("Humanoid")
 		RestoreCharacterPhysicsAfterFlight(char, hum)
 	else
 		RestoreCoinFlightBodyCollision(nil)
@@ -2560,14 +2291,13 @@ StopManualKillAll = function()
 	manualKillAllActive = false
 	manualKillAllAnchorCFrame = nil
 	lastKnifeAttackTick = 0
-	if not FarmingSettings.AutoFarmCoin and typeof(StopCoinFarmFlight) == "function" then
+	if not FarmingSettings.AutoFarmCoin and StopCoinFarmFlight then
 		StopCoinFarmFlight()
 	end
 end
 
 local function FindFullBagIcon()
-	local currentGui = Player and Player:FindFirstChild("PlayerGui")
-	local mainGui = currentGui and currentGui:FindFirstChild("MainGUI")
+	local mainGui = PlayerGui:FindFirstChild("MainGUI")
 	if not mainGui then return nil end
 
 	local gameFrame = mainGui:FindFirstChild("Game")
@@ -2587,14 +2317,13 @@ local function FindFullBagIcon()
 end
 
 local function IsGuiObjectTrulyVisible(obj)
-	if not obj or obj.Parent == nil then return false end
+	if not obj or not obj.Parent then return false end
 	if obj:IsA("GuiObject") and not obj.Visible then
 		return false
 	end
 
-	local currentGui = Player and Player:FindFirstChild("PlayerGui")
 	local current = obj.Parent
-	while current and current ~= currentGui do
+	while current and current ~= PlayerGui do
 		if current:IsA("ScreenGui") and not current.Enabled then
 			return false
 		end
@@ -2616,7 +2345,7 @@ local function IsCoinBagFull()
 end
 
 local function IsKnifeUsable(knifeTool)
-	if not IsKnifeTool(knifeTool) then
+	if not knifeTool or not knifeTool:IsA("Tool") or not knifeTool.Parent then
 		return false
 	end
 	if knifeTool:GetAttribute("Disabled") == true then
@@ -2628,7 +2357,7 @@ end
 local function GetKnifeCooldown(knifeTool)
 	local defaultCooldown = 0.25
 
-	if IsKnifeTool(knifeTool) then
+	if knifeTool then
 		for _, attrName in ipairs({ "Cooldown", "AttackCooldown", "KnifeCooldown", "StabCooldown", "SwingCooldown" }) do
 			local attrVal = knifeTool:GetAttribute(attrName)
 			if type(attrVal) == "number" and attrVal > 0 and attrVal <= 5 then
@@ -2639,7 +2368,7 @@ local function GetKnifeCooldown(knifeTool)
 
 		if defaultCooldown == 0.25 then
 			for _, obj in ipairs(knifeTool:GetDescendants()) do
-				if obj:IsA("NumberValue") or obj:IsA("IntValue") then
+				if (obj:IsA("NumberValue") or obj:IsA("IntValue")) then
 					local lowerName = string.lower(obj.Name)
 					if string.find(lowerName, "cooldown") or string.find(lowerName, "delay") then
 						if obj.Value > 0 and obj.Value <= 5 then
@@ -2660,19 +2389,18 @@ local function GetKnifeCooldown(knifeTool)
 end
 
 local function FindUsableKnifeTool()
-	local backpack = Player and Player:FindFirstChildOfClass("Backpack")
+	local backpack = Player:FindFirstChildOfClass("Backpack")
 	if backpack then
 		for _, item in ipairs(backpack:GetChildren()) do
-			if IsKnifeTool(item) and IsKnifeUsable(item) then
+			if item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true) and IsKnifeUsable(item) then
 				return item, false
 			end
 		end
 	end
 
-	local char = Player and Player.Character
-	if char and char.Parent ~= nil then
-		for _, item in ipairs(char:GetChildren()) do
-			if IsKnifeTool(item) and IsKnifeUsable(item) then
+	if Player.Character then
+		for _, item in ipairs(Player.Character:GetChildren()) do
+			if item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true) and IsKnifeUsable(item) then
 				return item, true
 			end
 		end
@@ -2682,33 +2410,29 @@ local function FindUsableKnifeTool()
 end
 
 local function TriggerKnifeStab(knifeTool, targetPart)
-	if not IsKnifeUsable(knifeTool) or not SafeIsA(targetPart, "BasePart") or targetPart.Parent == nil then
-		return
-	end
+	if not knifeTool or not targetPart or not IsKnifeUsable(knifeTool) then return end
 
-	pcall(function()
-		knifeTool:Activate()
-	end)
+	knifeTool:Activate()
 
 	local eventsFolder = knifeTool:FindFirstChild("Events")
-	local stabEvent = (eventsFolder and eventsFolder:FindFirstChild("KnifeStabbed"))
+	local stabEvent = eventsFolder and eventsFolder:FindFirstChild("KnifeStabbed")
 		or knifeTool:FindFirstChild("KnifeStabbed", true)
-	if SafeIsA(stabEvent, "RemoteEvent") then
+	if stabEvent and stabEvent:IsA("RemoteEvent") then
 		pcall(function()
 			stabEvent:FireServer()
 		end)
 	end
 
-	local handleTouchedEvent = (eventsFolder and eventsFolder:FindFirstChild("HandleTouched"))
+	local handleTouchedEvent = eventsFolder and eventsFolder:FindFirstChild("HandleTouched")
 		or knifeTool:FindFirstChild("HandleTouched", true)
-	if SafeIsA(handleTouchedEvent, "RemoteEvent") then
+	if handleTouchedEvent and handleTouchedEvent:IsA("RemoteEvent") then
 		pcall(function()
 			handleTouchedEvent:FireServer(targetPart)
 		end)
 	end
 
 	local handle = knifeTool:FindFirstChild("Handle")
-	if SafeIsA(handle, "BasePart") and handle.Parent ~= nil and typeof(firetouchinterest) == "function" then
+	if handle and handle:IsA("BasePart") and typeof(firetouchinterest) == "function" then
 		pcall(function()
 			firetouchinterest(handle, targetPart, 0)
 			firetouchinterest(handle, targetPart, 1)
@@ -2720,27 +2444,26 @@ local function CollectAliveTargets()
 	local aliveTargets = {}
 
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p and p ~= Player and p.Parent ~= nil and p.Name then
-			local char, hrp, hum = GetCharParts(p)
-			if char then
-				local entry = RoundRolesCache[p.Name]
-				local isDeadInRound = entry and entry.Dead == true
-				local invalidRoleInActiveRound = next(RoundRolesCache) ~= nil and (not entry or not entry.Role or entry.Role == "")
+		if p ~= Player and p.Parent and p.Character then
+			local entry = RoundRolesCache[p.Name]
+			local isDeadInRound = entry and entry.Dead == true
+			local invalidRoleInActiveRound = next(RoundRolesCache) ~= nil and (not entry or not entry.Role or entry.Role == "")
 
-				if not isDeadInRound and not invalidRoleInActiveRound then
-					local part = hrp
-						or char:FindFirstChild("UpperTorso")
-						or char:FindFirstChild("Torso")
-						or char:FindFirstChild("Head")
+			if not isDeadInRound and not invalidRoleInActiveRound then
+				local hum = p.Character:FindFirstChildOfClass("Humanoid")
+				local hrp = p.Character:FindFirstChild("HumanoidRootPart")
+				local part = hrp
+					or p.Character:FindFirstChild("UpperTorso")
+					or p.Character:FindFirstChild("Torso")
+					or p.Character:FindFirstChild("Head")
 
-					if IsAliveHumanoid(hum) and SafeIsA(part, "BasePart") and part.Parent ~= nil then
-						table.insert(aliveTargets, {
-							Player = p,
-							Humanoid = hum,
-							HRP = hrp,
-							Part = part
-						})
-					end
+				if hum and hum.Health > 0 and part and part:IsA("BasePart") then
+					table.insert(aliveTargets, {
+						Player = p,
+						Humanoid = hum,
+						HRP = hrp,
+						Part = part
+					})
 				end
 			end
 		end
@@ -2750,31 +2473,23 @@ local function CollectAliveTargets()
 end
 
 local function IsTargetStillAlive(entry)
-	if type(entry) ~= "table" or not entry.Player or entry.Player.Parent == nil or not entry.Player.Name then
-		return false
-	end
-	local char = entry.Player.Character
-	if not char or char.Parent == nil then
+	if not entry or not entry.Player or not entry.Player.Parent or not entry.Player.Character then
 		return false
 	end
 	local roleEntry = RoundRolesCache[entry.Player.Name]
 	if roleEntry and roleEntry.Dead == true then
 		return false
 	end
-	if not IsAliveHumanoid(entry.Humanoid) then
+	if not entry.Humanoid or entry.Humanoid.Health <= 0 then
 		return false
 	end
-	if not SafeIsA(entry.Part, "BasePart") or entry.Part.Parent == nil then
+	if not entry.Part or not entry.Part.Parent then
 		return false
 	end
 	return true
 end
 
 local function ExecuteKnifeKillAllLoop(char, hrp, hum, anchorCFrame)
-	if not char or not hrp or not IsAliveHumanoid(hum) or typeof(anchorCFrame) ~= "CFrame" then
-		return false, false
-	end
-
 	local knifeTool, equipped = FindUsableKnifeTool()
 	if not knifeTool then
 		return false, false
@@ -2782,10 +2497,8 @@ local function ExecuteKnifeKillAllLoop(char, hrp, hum, anchorCFrame)
 
 	local targets = CollectAliveTargets()
 	if #targets == 0 then
-		if hrp and hrp.Parent ~= nil then
-			pcall(function()
-				hrp.CFrame = anchorCFrame
-			end)
+		if anchorCFrame and hrp and hrp.Parent then
+			hrp.CFrame = anchorCFrame
 			ZeroCharacterMomentum(char, hrp)
 		end
 		return false, true
@@ -2797,9 +2510,7 @@ local function ExecuteKnifeKillAllLoop(char, hrp, hum, anchorCFrame)
 	if not equipped then
 		if tick() - lastKnifeEquipTick >= 0.08 then
 			lastKnifeEquipTick = tick()
-			pcall(function()
-				hum:EquipTool(knifeTool)
-			end)
+			hum:EquipTool(knifeTool)
 		end
 		return true, false
 	end
@@ -2810,18 +2521,12 @@ local function ExecuteKnifeKillAllLoop(char, hrp, hum, anchorCFrame)
 	end
 
 	local strikePoint = anchorCFrame.Position + (anchorCFrame.LookVector * 1.8)
-	if hrp and hrp.Parent ~= nil then
-		pcall(function()
-			hrp.CFrame = CFrame.lookAt(anchorCFrame.Position, strikePoint)
-		end)
-		ZeroCharacterMomentum(char, hrp)
-	end
+	hrp.CFrame = CFrame.lookAt(anchorCFrame.Position, strikePoint)
+	ZeroCharacterMomentum(char, hrp)
 
 	local handle = knifeTool and knifeTool:FindFirstChild("Handle")
-	if SafeIsA(handle, "BasePart") and handle.Parent ~= nil and not handle.Anchored then
-		pcall(function()
-			handle.CFrame = CFrame.lookAt(strikePoint, strikePoint + anchorCFrame.LookVector)
-		end)
+	if handle and handle:IsA("BasePart") and not handle.Anchored then
+		handle.CFrame = CFrame.lookAt(strikePoint, strikePoint + anchorCFrame.LookVector)
 	end
 
 	local didAttackThisCycle = false
@@ -2832,7 +2537,7 @@ local function ExecuteKnifeKillAllLoop(char, hrp, hum, anchorCFrame)
 			local targetRoot = entry.HRP or targetPart
 
 			pcall(function()
-				if SafeIsA(targetRoot, "BasePart") and targetRoot.Parent ~= nil and not targetRoot.Anchored then
+				if targetRoot and targetRoot:IsA("BasePart") and not targetRoot.Anchored then
 					targetRoot.CFrame = CFrame.new(strikePoint)
 					targetRoot.AssemblyLinearVelocity = Vector3.zero
 					targetRoot.AssemblyAngularVelocity = Vector3.zero
@@ -2848,10 +2553,8 @@ local function ExecuteKnifeKillAllLoop(char, hrp, hum, anchorCFrame)
 		lastKnifeAttackTick = tick()
 	end
 
-	if #CollectAliveTargets() == 0 and hrp and hrp.Parent ~= nil then
-		pcall(function()
-			hrp.CFrame = anchorCFrame
-		end)
+	if #CollectAliveTargets() == 0 and anchorCFrame then
+		hrp.CFrame = anchorCFrame
 		ZeroCharacterMomentum(char, hrp)
 		return false, true
 	end
@@ -2864,10 +2567,6 @@ local function TryManualKillAll(char, hrp, hum)
 		if manualKillAllActive then
 			StopManualKillAll()
 		end
-		return false
-	end
-
-	if not char or not hrp or not IsAliveHumanoid(hum) then
 		return false
 	end
 
@@ -2897,10 +2596,6 @@ local function TryKillAllWhenFullBag(char, hrp, hum)
 		return false
 	end
 
-	if not char or not hrp or not IsAliveHumanoid(hum) then
-		return false
-	end
-
 	local knifeTool = FindUsableKnifeTool()
 	if not knifeTool then
 		killAllAnchorCFrame = nil
@@ -2922,19 +2617,14 @@ local function TryKillAllWhenFullBag(char, hrp, hum)
 end
 
 local function FireGunAtPosition(gunTool, hrp, aimPos)
-	if not IsGunTool(gunTool) or typeof(aimPos) ~= "Vector3" then return end
 	local originCFrame = GetGunRaycastOrigin(gunTool, hrp)
 	local targetCFrame = CFrame.new(aimPos)
 
 	local shootEvent = gunTool:FindFirstChild("Shoot", true)
-	if SafeIsA(shootEvent, "RemoteEvent") then
-		pcall(function()
-			shootEvent:FireServer(originCFrame, targetCFrame)
-		end)
+	if shootEvent and shootEvent:IsA("RemoteEvent") then
+		shootEvent:FireServer(originCFrame, targetCFrame)
 	else
-		pcall(function()
-			gunTool:Activate()
-		end)
+		gunTool:Activate()
 	end
 end
 
@@ -2943,12 +2633,8 @@ local function TryAutoShootMurdererWhenFullBag(char, hrp, hum)
 		return false
 	end
 
-	if not char or not hrp or not IsAliveHumanoid(hum) then
-		return false
-	end
-
 	local _, targetPart = FindMurdererShootTarget()
-	if not SafeIsA(targetPart, "BasePart") or targetPart.Parent == nil then
+	if not targetPart then
 		return false
 	end
 
@@ -2960,9 +2646,7 @@ local function TryAutoShootMurdererWhenFullBag(char, hrp, hum)
 	if not equipped then
 		if tick() - lastEquipTick >= 0.2 then
 			lastEquipTick = tick()
-			pcall(function()
-				hum:EquipTool(gunTool)
-			end)
+			hum:EquipTool(gunTool)
 		end
 		return true
 	end
@@ -2971,28 +2655,26 @@ local function TryAutoShootMurdererWhenFullBag(char, hrp, hum)
 		return true
 	end
 
-	if typeof(ShootAtMurderer) ~= "function" then
+	if not ShootAtMurderer then
 		return false
 	end
 
-	local savedCFrame = hrp.CFrame
-	pcall(function()
+	local savedCFrame = (hrp and hrp:IsA("BasePart")) and hrp.CFrame or nil
+	if savedCFrame then
 		hrp.CFrame = CFrame.new(targetPart.Position)
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-	end)
+	end
 
 	ShootAtMurderer()
 
-	if savedCFrame and hrp and hrp.Parent ~= nil then
+	if savedCFrame and hrp and hrp.Parent then
 		SpawnTracked(function()
 			RunService.Heartbeat:Wait()
-			if Alive and hrp and hrp.Parent ~= nil and savedCFrame then
-				pcall(function()
-					hrp.CFrame = savedCFrame
-					hrp.AssemblyLinearVelocity = Vector3.zero
-					hrp.AssemblyAngularVelocity = Vector3.zero
-				end)
+			if Alive and hrp and hrp.Parent and savedCFrame then
+				hrp.CFrame = savedCFrame
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
 			end
 		end)
 	end
@@ -3002,39 +2684,26 @@ end
 
 local function UpdateFlingMurderer(char, hrp, hum, dt)
 	local targetPlayer, targetPart = FindMurdererFlingTarget()
-	if not targetPlayer or not SafeIsA(targetPart, "BasePart") or targetPart.Parent == nil then
+	if not targetPlayer or not targetPart then
 		return false
 	end
 
-	local stepDt = math.clamp(tonumber(dt) or (1 / 60), 0, 0.1)
-	flingPhase = ((flingPhase or 0) + stepDt * 40) % (math.pi * 2)
+	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
+	flingPhase = (flingPhase + stepDt * 40) % (math.pi * 2)
 
 	RestoreCoinFlightBodyCollision(char)
-	if char and char.Parent ~= nil then
-		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") then
-				pcall(function()
-					part.CanCollide = true
-				end)
-			end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.CanCollide = true
 		end
 	end
 
-	if IsAliveHumanoid(hum) then
-		pcall(function()
-			hum.AutoRotate = false
-			hum.PlatformStand = false
-		end)
-		StopCoinAnimations(hum)
-	end
+	hum.AutoRotate = false
+	hum.PlatformStand = false
+	StopCoinAnimations(hum)
 
 	local targetHRP = targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart")
-	local targetVel = Vector3.zero
-	if SafeIsA(targetHRP, "BasePart") then
-		pcall(function()
-			targetVel = targetHRP.AssemblyLinearVelocity or Vector3.zero
-		end)
-	end
+	local targetVel = targetHRP and targetHRP.AssemblyLinearVelocity or Vector3.zero
 
 	local leadPos = targetPart.Position + (targetVel * 0.08)
 	local offset = Vector3.new(
@@ -3043,29 +2712,27 @@ local function UpdateFlingMurderer(char, hrp, hum, dt)
 		math.sin(flingPhase) * 0.9
 	)
 
-	if hrp and hrp.Parent ~= nil then
-		pcall(function()
-			hrp.CFrame = CFrame.lookAt(leadPos + offset, targetPart.Position)
-			hrp.AssemblyAngularVelocity = Vector3.new(2500, 2500, 2500)
-			hrp.AssemblyLinearVelocity = Vector3.new(
-				math.cos(flingPhase) * 180,
-				120,
-				math.sin(flingPhase) * 180
-			)
-		end)
-	end
+	hrp.CFrame = CFrame.lookAt(leadPos + offset, targetPart.Position)
+	hrp.AssemblyAngularVelocity = Vector3.new(2500, 2500, 2500)
+	hrp.AssemblyLinearVelocity = Vector3.new(
+		math.cos(flingPhase) * 180,
+		120,
+		math.sin(flingPhase) * 180
+	)
 
 	return true
 end
 
 local function IsValidCoinVisual(visual)
-	return SafeIsA(visual, "BasePart")
+	return visual ~= nil
+		and typeof(visual) == "Instance"
+		and visual:IsA("BasePart")
 		and visual.Parent ~= nil
 		and visual:IsDescendantOf(Workspace)
 end
 
 local function FindCoinVisualPart(entry)
-	if not entry or entry.Parent == nil or not entry:IsDescendantOf(Workspace) then
+	if not entry or not entry.Parent or not entry:IsDescendantOf(Workspace) then
 		return nil
 	end
 
@@ -3074,7 +2741,7 @@ local function FindCoinVisualPart(entry)
 	end
 
 	local visual = entry:FindFirstChild("CoinVisual", true)
-	if IsValidCoinVisual(visual) then
+	if visual and visual:IsA("BasePart") and visual.Parent and visual:IsDescendantOf(Workspace) then
 		return visual
 	end
 
@@ -3084,31 +2751,28 @@ end
 local function GetSortedCoinVisuals(fromPos)
 	local entries = {}
 	local seen = {}
-	local origin = typeof(fromPos) == "Vector3" and fromPos or Vector3.zero
 
 	local function AddVisual(visual)
 		if IsValidCoinVisual(visual) and not seen[visual] then
 			seen[visual] = true
 			table.insert(entries, {
 				Part = visual,
-				Dist = (visual.Position - origin).Magnitude
+				Dist = (visual.Position - fromPos).Magnitude
 			})
 		end
 	end
 
-	pcall(function()
-		for _, obj in ipairs(Workspace:GetDescendants()) do
-			if obj.Name == "CoinContainer" then
-				for _, child in ipairs(obj:GetChildren()) do
-					if child.Name == "Coin_Server" or child:FindFirstChild("CoinVisual", true) then
-						AddVisual(FindCoinVisualPart(child))
-					end
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj.Name == "CoinContainer" then
+			for _, child in ipairs(obj:GetChildren()) do
+				if child.Name == "Coin_Server" or child:FindFirstChild("CoinVisual", true) then
+					AddVisual(FindCoinVisualPart(child))
 				end
-			elseif obj.Name == "Coin_Server" then
-				AddVisual(FindCoinVisualPart(obj))
 			end
+		elseif obj.Name == "Coin_Server" then
+			AddVisual(FindCoinVisualPart(obj))
 		end
-	end)
+	end
 
 	table.sort(entries, function(a, b)
 		return a.Dist < b.Dist
@@ -3118,7 +2782,7 @@ local function GetSortedCoinVisuals(fromPos)
 end
 
 local function UpdateCoinAutoFarm(dt)
-	if not FarmingSettings.AutoFarmCoin or not Alive then
+	if not FarmingSettings.AutoFarmCoin or not Alive or not Player.Character then
 		StopCoinFarmFlight()
 		return
 	end
@@ -3133,8 +2797,10 @@ local function UpdateCoinAutoFarm(dt)
 		return
 	end
 
-	local char, hrp, hum = GetCharParts(Player)
-	if not char or not hrp or not IsAliveHumanoid(hum) then
+	local char = Player.Character
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum or hum.Health <= 0 then
 		StopCoinFarmFlight()
 		return
 	end
@@ -3176,7 +2842,7 @@ local function UpdateCoinAutoFarm(dt)
 	ApplyCoinFlightBodyNoClip(char)
 	LockCharacterPhysicsForFlight(char, hrp, hum)
 
-	local stepDt = math.clamp(tonumber(dt) or (1 / 60), 0, 0.1)
+	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
 	local currentPos = hrp.Position
 	local baseCoinPos = lockedCoinVisual.Position
 	local targetPos = FarmingSettings.UndergroundMode
@@ -3186,36 +2852,30 @@ local function UpdateCoinAutoFarm(dt)
 	local delta = targetPos - currentPos
 	local distance = delta.Magnitude
 
-	local flightSpeed = tonumber(FarmingSettings.FarmSpeed) or BASE_SPEED
-	pcall(function()
-		hum.WalkSpeed = flightSpeed
-	end)
+	local flightSpeed = FarmingSettings.FarmSpeed or BASE_SPEED
+	hum.WalkSpeed = flightSpeed
 	local stepDist = flightSpeed * stepDt
 
 	local reachedCoin = false
 	local nextPos
 	local touchRadius = FarmingSettings.UndergroundMode and 1.8 or 1.5
-	if distance <= touchRadius or distance <= stepDist or distance < 0.001 then
+	if distance <= touchRadius or distance <= stepDist then
 		nextPos = FarmingSettings.UndergroundMode and baseCoinPos or targetPos
 		reachedCoin = true
 	else
 		nextPos = currentPos + (delta.Unit * stepDist)
 	end
 
-	if hrp and hrp.Parent ~= nil then
-		pcall(function()
-			if FarmingSettings.UndergroundMode then
-				local lookAhead = nextPos + Vector3.new(0, 1, 0)
-				hrp.CFrame = CFrame.lookAt(nextPos, lookAhead)
-			else
-				local moveDir = baseCoinPos - nextPos
-				if moveDir.Magnitude > 0.001 then
-					hrp.CFrame = CFrame.lookAt(nextPos, nextPos + moveDir.Unit)
-				else
-					hrp.CFrame = CFrame.new(nextPos)
-				end
-			end
-		end)
+	if FarmingSettings.UndergroundMode then
+		local lookAhead = nextPos + Vector3.new(0, 1, 0)
+		hrp.CFrame = CFrame.lookAt(nextPos, lookAhead)
+	else
+		local moveDir = baseCoinPos - nextPos
+		if moveDir.Magnitude > 0.001 then
+			hrp.CFrame = CFrame.lookAt(nextPos, nextPos + moveDir.Unit)
+		else
+			hrp.CFrame = CFrame.new(nextPos)
+		end
 	end
 
 	ZeroCharacterMomentum(char, hrp)
@@ -3238,7 +2898,7 @@ local function IngestRolesTable(data, replaceAll)
 	end
 
 	for playerName, info in pairs(data) do
-		if type(playerName) == "string" and type(info) == "table" and info.Role ~= nil then
+		if type(info) == "table" and info.Role then
 			local roleStr = tostring(info.Role)
 			local isDead = info.Dead == true
 			RoundRolesCache[playerName] = {
@@ -3266,35 +2926,35 @@ local function IngestRolesTable(data, replaceAll)
 
 	SyncHeroStates()
 
-	if typeof(UpdateESP) == "function" then
+	if UpdateESP then
 		UpdateESP()
 	end
 end
 
 if gameplayFolder then
 	local loadingMapEvent = gameplayFolder:FindFirstChild("LoadingMap")
-	if SafeIsA(loadingMapEvent, "RemoteEvent") then
+	if loadingMapEvent and loadingMapEvent:IsA("RemoteEvent") then
 		Connect(loadingMapEvent.OnClientEvent, function()
 			ResetForNewMap()
 		end)
 	end
 
 	local fadeEvent = gameplayFolder:FindFirstChild("Fade")
-	if SafeIsA(fadeEvent, "RemoteEvent") then
+	if fadeEvent and fadeEvent:IsA("RemoteEvent") then
 		Connect(fadeEvent.OnClientEvent, function(data)
 			IngestRolesTable(data, true)
 		end)
 	end
 
 	local playerDataChangedEvent = gameplayFolder:FindFirstChild("PlayerDataChanged")
-	if SafeIsA(playerDataChangedEvent, "RemoteEvent") then
+	if playerDataChangedEvent and playerDataChangedEvent:IsA("RemoteEvent") then
 		Connect(playerDataChangedEvent.OnClientEvent, function(data)
 			IngestRolesTable(data, false)
 		end)
 	end
 
 	local roundStartEvent = gameplayFolder:FindFirstChild("RoundStart")
-	if SafeIsA(roundStartEvent, "RemoteEvent") then
+	if roundStartEvent and roundStartEvent:IsA("RemoteEvent") then
 		Connect(roundStartEvent.OnClientEvent, function(_, data)
 			IngestRolesTable(data, true)
 		end)
@@ -3304,36 +2964,30 @@ end
 SpawnTracked(function()
 	while Alive do
 		task.wait(0.5)
-		if not Alive then break end
-
 		local hasAnyGunDrop = false
-		pcall(function()
-			for _, obj in ipairs(Workspace:GetDescendants()) do
-				if obj.Name == "GunDrop" and obj:IsA("BasePart") and obj.Parent ~= nil then
-					hasAnyGunDrop = true
-					if not TrackedDrops[obj] then
-						TrackedDrops[obj] = true
-						Connect(obj.Touched, function(hit)
-							if not Alive or not hit or hit.Parent == nil then return end
-							local char = hit.Parent
-							local hum = char:FindFirstChildOfClass("Humanoid")
-							if IsAliveHumanoid(hum) then
-								local p = Players:GetPlayerFromCharacter(char)
-								local roleEntry = (p and p.Name) and RoundRolesCache[p.Name] or nil
-								if p and roleEntry and roleEntry.Role == "Innocent" and not roleEntry.Dead then
-									if IsSheriffDead() or not HasAnyAliveHero() then
-										HeroPlayers[p] = true
-										if typeof(UpdateESP) == "function" then
-											UpdateESP()
-										end
-									end
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if obj.Name == "GunDrop" and obj:IsA("BasePart") and obj.Parent then
+				hasAnyGunDrop = true
+				if not TrackedDrops[obj] then
+					TrackedDrops[obj] = true
+					Connect(obj.Touched, function(hit)
+						if not Alive then return end
+						local char = hit.Parent
+						local hum = char and char:FindFirstChildOfClass("Humanoid")
+						if hum and hum.Health > 0 then
+							local p = Players:GetPlayerFromCharacter(char)
+							local roleEntry = p and RoundRolesCache[p.Name]
+							if p and roleEntry and roleEntry.Role == "Innocent" and not roleEntry.Dead then
+								if IsSheriffDead() or not HasAnyAliveHero() then
+									HeroPlayers[p] = true
+									if UpdateESP then UpdateESP() end
 								end
 							end
-						end)
-					end
+						end
+					end)
 				end
 			end
-		end)
+		end
 
 		if not hasAnyGunDrop then
 			table.clear(TrackedDrops)
@@ -3345,29 +2999,24 @@ end)
 SpawnTracked(function()
 	while Alive do
 		local gunDrop = FindGunDrop()
-		if not gunDrop or gunDrop.Parent == nil then
+		if not gunDrop then
 			task.wait(0.2)
 		else
-			local char, hrp, hum = GetCharParts(Player)
-			if AutoGrabSettings.Enabled and gunDrop and gunDrop.Parent ~= nil and char and hrp and IsAliveHumanoid(hum) then
+			if AutoGrabSettings.Enabled and gunDrop.Parent and Player.Character and Player.Character:FindFirstChild("HumanoidRootPart") then
 				local myRole = GetPlayerRole(Player)
 				if myRole == "Innocent" and not HasGun(Player) then
+					local hrp = Player.Character.HumanoidRootPart
 					local originalCFrame = hrp.CFrame
 
-					pcall(function()
-						hrp.CFrame = gunDrop.CFrame + Vector3.new(0, 2, 0)
-					end)
+					hrp.CFrame = gunDrop.CFrame + Vector3.new(0, 2, 0)
 
 					DelayTracked(0.1, function()
-						local _, currentHRP = GetCharParts(Player)
-						if Alive and currentHRP and currentHRP.Parent ~= nil and originalCFrame then
-							pcall(function()
-								currentHRP.CFrame = originalCFrame
-							end)
+						if Alive and hrp and hrp.Parent and originalCFrame then
+							hrp.CFrame = originalCFrame
 						end
 					end)
 
-					while Alive and gunDrop and gunDrop.Parent ~= nil do
+					while Alive and gunDrop and gunDrop.Parent do
 						task.wait(0.1)
 					end
 				end
@@ -3380,8 +3029,11 @@ end)
 ShootAtMurderer = function()
 	if tick() - lastShootTick < 0.35 then return end
 
-	local char, hrp, hum = GetCharParts(Player)
-	if not char or not hrp or not IsAliveHumanoid(hum) then return end
+	if not Player.Character then return end
+	local char = Player.Character
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum or hum.Health <= 0 then return end
 
 	local gunTool, equipped = FindGunTool()
 	if not gunTool then return end
@@ -3389,20 +3041,15 @@ ShootAtMurderer = function()
 	if not equipped then
 		if tick() - lastEquipTick >= 0.2 then
 			lastEquipTick = tick()
-			pcall(function()
-				hum:EquipTool(gunTool)
-			end)
+			hum:EquipTool(gunTool)
 		end
 		task.wait(0.1)
-		if not Alive then return end
-		char, hrp, hum = GetCharParts(Player)
-		if not char or not hrp or not IsAliveHumanoid(hum) then return end
 		gunTool, equipped = FindGunTool()
 		if not gunTool or not equipped then return end
 	end
 
 	local _, targetPart = FindMurdererShootTarget()
-	if not SafeIsA(targetPart, "BasePart") or targetPart.Parent == nil then return end
+	if not targetPart then return end
 
 	lastShootTick = tick()
 	local originPos = GetGunRaycastOrigin(gunTool, hrp).Position
@@ -3423,87 +3070,71 @@ UpdateESP = function()
 	if not Alive then return end
 
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p and p ~= Player and p.Parent ~= nil then
-			local char, hrp = GetCharParts(p)
-			if char and hrp then
-				local roleType = GetPlayerRole(p)
-				local isEnabledForRole =
-					(roleType == "Murderer" and ESP_Settings.Murderer) or
-					(roleType == "Hero" and ESP_Settings.Hero) or
-					(roleType == "Sheriff" and ESP_Settings.Sheriff) or
-					(roleType == "Innocent" and ESP_Settings.Innocent)
+		if p ~= Player and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+			local roleType = GetPlayerRole(p)
+			local isEnabledForRole =
+				(roleType == "Murderer" and ESP_Settings.Murderer) or
+				(roleType == "Hero" and ESP_Settings.Hero) or
+				(roleType == "Sheriff" and ESP_Settings.Sheriff) or
+				(roleType == "Innocent" and ESP_Settings.Innocent)
 
-				if isEnabledForRole and roleType then
-					local existing = ActiveESPObjects[p]
-					local needsRebuild = not existing
-						or existing.Role ~= roleType
-						or not existing.Highlight
-						or existing.Highlight.Parent ~= char
-						or not existing.Billboard
-						or existing.Billboard.Parent ~= char
-						or not existing.Label
-
-					if needsRebuild then
-						RemoveESP(p)
-						local highlight = Instance.new("Highlight")
-						highlight.Adornee = char
-						highlight.Parent = char
-						highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-						highlight.OutlineColor = Color3.new(1, 1, 1)
-						highlight.OutlineTransparency = 0
-						highlight.FillTransparency = 0.55
-
-						local billboard = Instance.new("BillboardGui")
-						billboard.Size = UDim2.fromOffset(260, 30)
-						billboard.StudsOffset = Vector3.new(0, 3, 0)
-						billboard.AlwaysOnTop = true
-						billboard.Adornee = char:FindFirstChild("Head") or hrp
-						billboard.Parent = char
-
-						local label = Instance.new("TextLabel")
-						label.Size = UDim2.new(1, 0, 1, 0)
-						label.BackgroundTransparency = 1
-						label.TextSize = 15
-						label.Font = Enum.Font.GothamBold
-						label.TextStrokeTransparency = 0.2
-						label.Parent = billboard
-
-						ActiveESPObjects[p] = {
-							Highlight = highlight,
-							Billboard = billboard,
-							Label = label,
-							Role = roleType
-						}
-					end
-
-					local espData = ActiveESPObjects[p]
-					if espData and espData.Highlight and espData.Label then
-						espData.Highlight.OutlineColor = Color3.new(1, 1, 1)
-
-						if roleType == "Murderer" then
-							local espColor = Colors.Red
-							espData.Highlight.FillColor = espColor
-							espData.Label.Text = IsHoldingKnife(p) and "[Murderer equips knife]" or "[Murderer]"
-							espData.Label.TextColor3 = espColor
-						elseif roleType == "Sheriff" then
-							local espColor = Colors.Blue
-							espData.Highlight.FillColor = espColor
-							espData.Label.Text = "[Sheriff]"
-							espData.Label.TextColor3 = espColor
-						elseif roleType == "Hero" then
-							local espColor = Colors.Yellow
-							espData.Highlight.FillColor = espColor
-							espData.Label.Text = "[Hero]"
-							espData.Label.TextColor3 = espColor
-						elseif roleType == "Innocent" then
-							local espColor = Colors.Green
-							espData.Highlight.FillColor = espColor
-							espData.Label.Text = "[Innocent]"
-							espData.Label.TextColor3 = espColor
-						end
-					end
-				else
+			if isEnabledForRole and roleType then
+				if not ActiveESPObjects[p] or ActiveESPObjects[p].Role ~= roleType or ActiveESPObjects[p].Highlight.Parent ~= p.Character then
 					RemoveESP(p)
+					local highlight = Instance.new("Highlight")
+					highlight.Adornee = p.Character
+					highlight.Parent = p.Character
+					highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					highlight.OutlineColor = Color3.new(1, 1, 1)
+					highlight.OutlineTransparency = 0
+					highlight.FillTransparency = 0.55
+
+					local billboard = Instance.new("BillboardGui")
+					billboard.Size = UDim2.fromOffset(260, 30)
+					billboard.StudsOffset = Vector3.new(0, 3, 0)
+					billboard.AlwaysOnTop = true
+					billboard.Adornee = p.Character:FindFirstChild("Head") or p.Character.HumanoidRootPart
+					billboard.Parent = p.Character
+
+					local label = Instance.new("TextLabel")
+					label.Size = UDim2.new(1, 0, 1, 0)
+					label.BackgroundTransparency = 1
+					label.TextSize = 15
+					label.Font = Enum.Font.GothamBold
+					label.TextStrokeTransparency = 0.2
+					label.Parent = billboard
+
+					ActiveESPObjects[p] = {
+						Highlight = highlight,
+						Billboard = billboard,
+						Label = label,
+						Role = roleType
+					}
+				end
+
+				local espData = ActiveESPObjects[p]
+				espData.Highlight.OutlineColor = Color3.new(1, 1, 1)
+
+				if roleType == "Murderer" then
+					local espColor = Colors.Red
+					espData.Highlight.FillColor = espColor
+					espData.Label.Text = IsHoldingKnife(p) and "[Murderer equips knife]" or "[Murderer]"
+					espData.Label.TextColor3 = espColor
+				elseif roleType == "Sheriff" then
+					local espColor = Colors.Blue
+					espData.Highlight.FillColor = espColor
+					espData.Label.Text = "[Sheriff]"
+					espData.Label.TextColor3 = espColor
+				elseif roleType == "Hero" then
+					local espColor = Colors.Yellow
+					espData.Highlight.FillColor = espColor
+					espData.Label.Text = "[Hero]"
+					espData.Label.TextColor3 = espColor
+				elseif roleType == "Innocent" then
+					local espColor = Colors.Green
+					espData.Highlight.FillColor = espColor
+					espData.Label.Text = "[Innocent]"
+					espData.Label.TextColor3 = espColor
 				end
 			else
 				RemoveESP(p)
@@ -3517,10 +3148,7 @@ end
 SpawnTracked(function()
 	while Alive do
 		task.wait(0.15)
-		if not Alive then break end
-		if typeof(UpdateESP) == "function" then
-			UpdateESP()
-		end
+		UpdateESP()
 	end
 end)
 
@@ -3528,18 +3156,17 @@ Connect(RunService.Heartbeat, function(dt)
 	if not Alive then return end
 	UpdateTrollModes(dt, true)
 
-	local char, hrp, hum = GetCharParts(Player)
-	if not char or not hrp or not IsAliveHumanoid(hum) then
-		return
-	end
+	local char = Player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
 
-	if FlingActionState.Active then
+	if FlingActionState.Active and char and hrp and hum and hum.Health > 0 then
 		UpdateTargetedFling(char, hrp, hum, dt)
 		return
 	end
 
 	local didManualKillAll = false
-	if MurdererCombatSettings.KillAllButtonEnabled and MurdererCombatSettings.KillAllTriggered then
+	if MurdererCombatSettings.KillAllButtonEnabled and MurdererCombatSettings.KillAllTriggered and char and hrp and hum and hum.Health > 0 then
 		didManualKillAll = TryManualKillAll(char, hrp, hum)
 	end
 
@@ -3554,7 +3181,7 @@ Connect(RunService.RenderStepped, function(dt)
 	UpdateTrollModes(dt, false)
 
 	local rainbow = Color3.fromHSV((tick() * 0.25) % 1, 0.85, 1)
-	if RainbowOutline and MainStroke then
+	if RainbowOutline then
 		MainStroke.Color = rainbow
 	end
 
@@ -3562,62 +3189,55 @@ Connect(RunService.RenderStepped, function(dt)
 		local darkRainbow = rainbow:Lerp(Color3.fromRGB(15, 15, 20), 0.45)
 		local darkerRainbow = rainbow:Lerp(Color3.fromRGB(10, 10, 15), 0.65)
 
-		if Main then Main.BackgroundColor3 = darkRainbow end
-		if Body then Body.BackgroundColor3 = darkRainbow end
-		if Header then Header.BackgroundColor3 = rainbow end
-		if HeaderCover then HeaderCover.BackgroundColor3 = rainbow end
-		if Sidebar then Sidebar.BackgroundColor3 = darkerRainbow end
-		if FarmingTab then FarmingTab.BackgroundColor3 = rainbow end
-		if EspTab then EspTab.BackgroundColor3 = rainbow end
-		if SheriffTab then SheriffTab.BackgroundColor3 = rainbow end
-		if MurdererTab then MurdererTab.BackgroundColor3 = rainbow end
-		if TrollTab then TrollTab.BackgroundColor3 = rainbow end
-		if FlingTab then FlingTab.BackgroundColor3 = rainbow end
-		if SpawnGodlyTab then SpawnGodlyTab.BackgroundColor3 = rainbow end
-		if FarmSpeedSliderFill then FarmSpeedSliderFill.BackgroundColor3 = rainbow end
-		if TrollSliderFill then TrollSliderFill.BackgroundColor3 = rainbow end
-		if EvilTrollSliderFill then EvilTrollSliderFill.BackgroundColor3 = rainbow end
-		if SliderFill then SliderFill.BackgroundColor3 = rainbow end
-		if MinimizeButton then MinimizeButton.BackgroundColor3 = darkerRainbow end
-		if SettingsButton then SettingsButton.BackgroundColor3 = darkerRainbow end
-		if CloseButton then CloseButton.BackgroundColor3 = darkerRainbow end
+		Main.BackgroundColor3 = darkRainbow
+		Body.BackgroundColor3 = darkRainbow
+		Header.BackgroundColor3 = rainbow
+		HeaderCover.BackgroundColor3 = rainbow
+		Sidebar.BackgroundColor3 = darkerRainbow
+		FarmingTab.BackgroundColor3 = rainbow
+		EspTab.BackgroundColor3 = rainbow
+		SheriffTab.BackgroundColor3 = rainbow
+		MurdererTab.BackgroundColor3 = rainbow
+		TrollTab.BackgroundColor3 = rainbow
+		FlingTab.BackgroundColor3 = rainbow
+		SpawnGodlyTab.BackgroundColor3 = rainbow
+		if FarmSpeedSliderFill then
+			FarmSpeedSliderFill.BackgroundColor3 = rainbow
+		end
+		TrollSliderFill.BackgroundColor3 = rainbow
+		EvilTrollSliderFill.BackgroundColor3 = rainbow
+		SliderFill.BackgroundColor3 = rainbow
+		MinimizeButton.BackgroundColor3 = darkerRainbow
+		SettingsButton.BackgroundColor3 = darkerRainbow
+		CloseButton.BackgroundColor3 = darkerRainbow
 
 		for _, rec in ipairs(ActionButtonRecords) do
-			if rec and rec.Button and rec.Stroke then
-				rec.Button.BackgroundColor3 = darkRainbow
-				rec.Stroke.Color = rainbow
-			end
+			rec.Button.BackgroundColor3 = darkRainbow
+			rec.Stroke.Color = rainbow
 		end
 
 		for _, record in ipairs(ToggleRecords) do
-			if record and record.Row and record.Button and record.Stroke then
-				record.Row.BackgroundColor3 = darkRainbow
-				if record.Enabled then
-					record.Button.BackgroundColor3 = rainbow
-				else
-					record.Button.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-				end
-				record.Stroke.Color = Color3.fromRGB(0, 0, 0)
-				record.Stroke.Transparency = 0
+			record.Row.BackgroundColor3 = darkRainbow
+			if record.Enabled then
+				record.Button.BackgroundColor3 = rainbow
+			else
+				record.Button.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 			end
+			record.Stroke.Color = Color3.fromRGB(0, 0, 0)
+			record.Stroke.Transparency = 0
 		end
 
 		for _, record in ipairs(AccordionRecords) do
-			if record and record.Container then
-				record.Container.BackgroundColor3 = darkRainbow
-			end
+			record.Container.BackgroundColor3 = darkRainbow
 		end
 	end
 
 	local currentCamera = Workspace.CurrentCamera
 	local _, hasGunInHand = UpdateAimbotState(true)
-	local char, hrp = GetCharParts(Player)
-	if AimbotSettings.Enabled and hasGunInHand and char and hrp and currentCamera and currentCamera.Parent ~= nil then
+	if AimbotSettings.Enabled and hasGunInHand and Player.Character and Player.Character:FindFirstChild("HumanoidRootPart") and currentCamera then
 		local _, targetPart = FindMurdererShootTarget()
-		if SafeIsA(targetPart, "BasePart") and targetPart.Parent ~= nil then
-			pcall(function()
-				currentCamera.CFrame = CFrame.new(currentCamera.CFrame.Position, targetPart.Position)
-			end)
+		if targetPart then
+			currentCamera.CFrame = CFrame.new(currentCamera.CFrame.Position, targetPart.Position)
 		end
 	end
 end)
@@ -3627,19 +3247,17 @@ local dragStart
 local startPosition
 local dragInput
 
-if Header then
-	Connect(Header.InputBegan, function(input)
-		if input and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) and Main then
-			dragging = true
-			dragStart = input.Position
-			startPosition = Main.Position
-			dragInput = input
-		end
-	end)
-end
+Connect(Header.InputBegan, function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragStart = input.Position
+		startPosition = Main.Position
+		dragInput = input
+	end
+end)
 
 Connect(UIS.InputChanged, function(input)
-	if dragging and input and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) and Main and dragStart and startPosition then
+	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 		local delta = input.Position - dragStart
 		Main.Position = UDim2.new(
 			startPosition.X.Scale, startPosition.X.Offset + delta.X,
@@ -3649,20 +3267,19 @@ Connect(UIS.InputChanged, function(input)
 end)
 
 Connect(UIS.InputEnded, function(input)
-	if input and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+	if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging = false
 		dragInput = nil
 	end
 end)
 
 local function SetupPlayer(p)
-	if not p then return end
 	Connect(p.CharacterRemoving, function()
 		if p == Player then
 			savedJumpState = nil
-			if typeof(StopTargetedFling) == "function" then pcall(StopTargetedFling) end
-			if typeof(StopManualKillAll) == "function" then pcall(StopManualKillAll) end
-			if typeof(StopCoinFarmFlight) == "function" then pcall(StopCoinFarmFlight) end
+			if StopTargetedFling then StopTargetedFling() end
+			if StopManualKillAll then StopManualKillAll() end
+			if StopCoinFarmFlight then StopCoinFarmFlight() end
 		end
 		RemoveESP(p)
 		HeroPlayers[p] = nil
@@ -3670,42 +3287,27 @@ local function SetupPlayer(p)
 	Connect(p.CharacterAdded, function()
 		if p == Player then
 			savedJumpState = nil
-			if typeof(StopTargetedFling) == "function" then pcall(StopTargetedFling) end
-			if typeof(StopManualKillAll) == "function" then pcall(StopManualKillAll) end
-			if typeof(StopCoinFarmFlight) == "function" then pcall(StopCoinFarmFlight) end
+			if StopTargetedFling then StopTargetedFling() end
+			if StopManualKillAll then StopManualKillAll() end
+			if StopCoinFarmFlight then StopCoinFarmFlight() end
 		end
 		RemoveESP(p)
 		HeroPlayers[p] = nil
 		DelayTracked(0.1, function()
-			if Alive and typeof(UpdateESP) == "function" then
-				UpdateESP()
-			end
+			if Alive and UpdateESP then UpdateESP() end
 		end)
 	end)
 end
 
-for _, p in ipairs(Players:GetPlayers()) do
-	SetupPlayer(p)
-end
-
-Connect(Players.PlayerAdded, function(p)
-	SetupPlayer(p)
-end)
-
+for _, p in ipairs(Players:GetPlayers()) do SetupPlayer(p) end
+Connect(Players.PlayerAdded, function(p) SetupPlayer(p) end)
 Connect(Players.PlayerRemoving, function(p)
-	if not p then return end
 	RemoveESP(p)
-	if p.Name then
-		RoundRolesCache[p.Name] = nil
-	end
+	RoundRolesCache[p.Name] = nil
 	HeroPlayers[p] = nil
 end)
 
-if CloseButton then
-	Connect(CloseButton.Activated, function()
-		Cleanup()
-	end)
-end
+Connect(CloseButton.Activated, function() Cleanup() end)
 
 ApplyTransparency()
 ApplyNormalTheme()
