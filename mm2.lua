@@ -189,9 +189,7 @@ local function Connect(signal, callback)
 	local ok, connection = pcall(function()
 		return signal:Connect(function(...)
 			if not Alive then return end
-			local okCb, err = pcall(callback, ...)
-			if not okCb then
-			end
+			pcall(callback, ...)
 		end)
 	end)
 	if ok and connection then
@@ -212,9 +210,7 @@ local function SpawnTracked(fn)
 	if type(fn) ~= "function" then return nil end
 	local ok, th = pcall(function()
 		return task.spawn(function()
-			local okRun = pcall(fn)
-			if not okRun then
-			end
+			pcall(fn)
 		end)
 	end)
 	return ok and TrackThread(th) or nil
@@ -225,9 +221,7 @@ local function DelayTracked(delaySeconds, fn)
 	local d = tonumber(delaySeconds) or 0
 	local ok, th = pcall(function()
 		return task.delay(d, function()
-			local okRun = pcall(fn)
-			if not okRun then
-			end
+			pcall(fn)
 		end)
 	end)
 	return ok and TrackThread(th) or nil
@@ -978,7 +972,7 @@ Label(FarmingPage, "FARMING")
 Toggle(FarmingPage, "Auto Farm Coin", function(state)
 	FarmingSettings.AutoFarmCoin = state
 	if not state and type(StopCoinFarmFlight) == "function" then
-		StopCoinFarmFlight()
+		pcall(StopCoinFarmFlight)
 	end
 end)
 Toggle(FarmingPage, "Underground Coin Farm", function(state)
@@ -987,7 +981,7 @@ end)
 Toggle(FarmingPage, "Fling Murderer (When Full Bag)", function(state)
 	FarmingSettings.FlingMurdererWhenFullBag = state
 	if not state and type(StopCoinFarmFlight) == "function" then
-		StopCoinFarmFlight()
+		pcall(StopCoinFarmFlight)
 	end
 end)
 Toggle(FarmingPage, "Shoot Murderer (When Full Bag)", function(state)
@@ -996,7 +990,7 @@ end)
 Toggle(FarmingPage, "Kill All (When Full Bag)", function(state)
 	FarmingSettings.KillAllWhenFullBag = state
 	if not state and type(StopCoinFarmFlight) == "function" then
-		StopCoinFarmFlight()
+		pcall(StopCoinFarmFlight)
 	end
 end)
 
@@ -1086,16 +1080,16 @@ do
 end
 
 Label(EspPage, "ROLE ESP")
-Toggle(EspPage, "ESP Murderer", function(state) ESP_Settings.Murderer = state; if type(UpdateESP) == "function" then UpdateESP() end end)
-Toggle(EspPage, "ESP Sheriff", function(state) ESP_Settings.Sheriff = state; if type(UpdateESP) == "function" then UpdateESP() end end)
-Toggle(EspPage, "ESP Innocent", function(state) ESP_Settings.Innocent = state; if type(UpdateESP) == "function" then UpdateESP() end end)
-Toggle(EspPage, "ESP Hero", function(state) ESP_Settings.Hero = state; if type(UpdateESP) == "function" then UpdateESP() end end)
+Toggle(EspPage, "ESP Murderer", function(state) ESP_Settings.Murderer = state; if type(UpdateESP) == "function" then pcall(UpdateESP) end end)
+Toggle(EspPage, "ESP Sheriff", function(state) ESP_Settings.Sheriff = state; if type(UpdateESP) == "function" then pcall(UpdateESP) end end)
+Toggle(EspPage, "ESP Innocent", function(state) ESP_Settings.Innocent = state; if type(UpdateESP) == "function" then pcall(UpdateESP) end end)
+Toggle(EspPage, "ESP Hero", function(state) ESP_Settings.Hero = state; if type(UpdateESP) == "function" then pcall(UpdateESP) end end)
 
 Label(SheriffPage, "SHERIFF COMBAT")
 Toggle(SheriffPage, "AimBot", function(state)
 	AimbotSettings.Enabled = state
 	if type(UpdateAimbotState) == "function" then
-		UpdateAimbotState(state)
+		pcall(UpdateAimbotState, state)
 	elseif Crosshair then
 		pcall(function() Crosshair.Visible = false end)
 	end
@@ -1115,7 +1109,7 @@ Toggle(MurdererPage, "Kill all button", function(state)
 		pcall(function() KillAllActionButton.Visible = state end)
 	end
 	if not state and type(StopManualKillAll) == "function" then
-		StopManualKillAll()
+		pcall(StopManualKillAll)
 	end
 end)
 
@@ -1123,13 +1117,13 @@ Label(TrollPage, "TROLL ACTIONS")
 Toggle(TrollPage, ":)", function(state)
 	TrollSettings.SmileEnabled = state
 	if not state and not TrollSettings.EvilSmileEnabled and type(RestoreStaticModelState) == "function" then
-		RestoreStaticModelState()
+		pcall(RestoreStaticModelState)
 	end
 end)
 Toggle(TrollPage, ">:)", function(state)
 	TrollSettings.EvilSmileEnabled = state
 	if not state and not TrollSettings.SmileEnabled and type(RestoreStaticModelState) == "function" then
-		RestoreStaticModelState()
+		pcall(RestoreStaticModelState)
 	end
 end)
 
@@ -1193,7 +1187,7 @@ do
 		pcall(function()
 			for _, child in ipairs(listFrame:GetChildren()) do
 				if child:IsA("TextButton") then
-					child:Destroy()
+					pcall(function() child:Destroy() end)
 				end
 			end
 		end)
@@ -1358,7 +1352,7 @@ local function CreateTrollSpeedSlider(labelText, initialValue, onChanged)
 			pcall(function() sliderLabel.Text = labelText .. ": " .. val end)
 		end
 		if type(onChanged) == "function" then
-			onChanged(val)
+			pcall(onChanged, val)
 		end
 	end
 
@@ -1594,7 +1588,7 @@ local function Accordion(parent, title, callback)
 
 			Connect(button.Activated, function()
 				if type(callback) == "function" then
-					callback(colorName)
+					pcall(callback, colorName)
 				end
 			end)
 		end
@@ -1757,14 +1751,18 @@ if MinimizeButton then
 end
 
 local function IsKnifeItem(item)
-	if not item or not item:IsA("Tool") then return false end
+	if not item then return false end
+	local okTool, isTool = pcall(function() return item:IsA("Tool") end)
+	if not okTool or not isTool then return false end
 	if item.Name == "Knife" then return true end
 	local ok, attr = pcall(function() return item:GetAttribute("IsKnife") end)
 	return ok and attr == true
 end
 
 local function IsGunItem(item)
-	if not item or not item:IsA("Tool") then return false end
+	if not item then return false end
+	local okTool, isTool = pcall(function() return item:IsA("Tool") end)
+	if not okTool or not isTool then return false end
 	if item.Name == "Gun" then return true end
 	local ok, attr = pcall(function() return item:GetAttribute("IsGun") end)
 	return ok and attr == true
@@ -1994,6 +1992,12 @@ local function IsHumanoidAlive(hum)
 	return type(hp) ~= "number" or hp > 0
 end
 
+local function SafeIsBasePart(part)
+	if not part then return false end
+	local ok, res = pcall(function() return part:IsA("BasePart") end)
+	return ok and res == true
+end
+
 FindKnifeMurdererTarget = function()
 	if not Players then return nil, nil end
 	local list = {}
@@ -2003,7 +2007,7 @@ FindKnifeMurdererTarget = function()
 			local _, hrp, hum = GetCharAndParts(p)
 			if IsHumanoidAlive(hum) then
 				local targetPart = hrp or p.Character:FindFirstChild("Head")
-				if targetPart and targetPart:IsA("BasePart") then
+				if SafeIsBasePart(targetPart) then
 					return p, targetPart
 				end
 			end
@@ -2029,7 +2033,7 @@ local function FindMurdererShootTarget()
 			local _, _, hum = GetCharAndParts(p)
 			if IsHumanoidAlive(hum) then
 				local targetPart = GetMurdererAimPart(p.Character)
-				if targetPart and targetPart:IsA("BasePart") then
+				if SafeIsBasePart(targetPart) then
 					return p, targetPart
 				end
 			end
@@ -2053,7 +2057,7 @@ local function FindSheriffOrHeroTarget()
 						or p.Character:FindFirstChild("UpperTorso")
 						or p.Character:FindFirstChild("Torso")
 						or p.Character:FindFirstChild("Head")
-					if targetPart and targetPart:IsA("BasePart") then
+					if SafeIsBasePart(targetPart) then
 						return p, targetPart
 					end
 				end
@@ -2069,7 +2073,7 @@ local function FindSheriffOrHeroTarget()
 				if IsHumanoidAlive(hum) then
 					local targetPart = p.Character:FindFirstChild("HumanoidRootPart")
 						or p.Character:FindFirstChild("Head")
-					if targetPart and targetPart:IsA("BasePart") then
+					if SafeIsBasePart(targetPart) then
 						return p, targetPart
 					end
 				end
@@ -2104,7 +2108,7 @@ local function FindMurdererFlingTarget()
 					or p.Character:FindFirstChild("Torso")
 					or p.Character:FindFirstChild("UpperTorso")
 					or p.Character:FindFirstChild("Head")
-				if targetPart and targetPart:IsA("BasePart") then
+				if SafeIsBasePart(targetPart) then
 					return p, targetPart
 				end
 			end
@@ -2122,7 +2126,7 @@ end
 local function GetFlingRootPart(character)
 	if not character then return nil end
 	local hrp = character:FindFirstChild("HumanoidRootPart")
-	if hrp and hrp:IsA("BasePart") then
+	if SafeIsBasePart(hrp) then
 		return hrp
 	end
 	return character:FindFirstChild("UpperTorso")
@@ -2130,19 +2134,28 @@ local function GetFlingRootPart(character)
 		or character:FindFirstChild("Head")
 end
 
+local function SafeFireTouchInterest(partA, partB)
+	if not SafeIsBasePart(partA) or not SafeIsBasePart(partB) then return end
+	local fti = nil
+	pcall(function()
+		fti = rawget(_G, "firetouchinterest")
+		if type(fti) ~= "function" then
+			fti = firetouchinterest
+		end
+	end)
+	if type(fti) == "function" then
+		pcall(fti, partA, partB, 0)
+		pcall(fti, partA, partB, 1)
+	end
+end
+
 local function PulseTouchWithTarget(char, targetChar)
-	local fti = rawget(_G, "firetouchinterest") or (pcall(function() return firetouchinterest end) and firetouchinterest)
-	if type(fti) ~= "function" or not char or not targetChar then
+	if not char or not targetChar then
 		return
 	end
 	local myRoot = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
 	local enemyRoot = targetChar:FindFirstChild("HumanoidRootPart") or targetChar:FindFirstChildWhichIsA("BasePart")
-	if myRoot and enemyRoot then
-		pcall(function()
-			fti(myRoot, enemyRoot, 0)
-			fti(myRoot, enemyRoot, 1)
-		end)
-	end
+	SafeFireTouchInterest(myRoot, enemyRoot)
 end
 
 local function GetGunRaycastOrigin(gunTool, hrp)
@@ -2213,7 +2226,7 @@ local function GetSelectedTrollHead()
 
 	if target and target ~= Player and target.Parent and target.Character then
 		local head = target.Character:FindFirstChild("Head")
-		if head and head:IsA("BasePart") then
+		if SafeIsBasePart(head) then
 			return head
 		end
 	end
@@ -2235,26 +2248,30 @@ local function ApplyStaticModelState(char, hum)
 		table.clear(savedPartCollisions)
 		pcall(function()
 			for _, part in ipairs(char:GetDescendants()) do
-				if part:IsA("BasePart") then
+				if SafeIsBasePart(part) then
 					savedPartCollisions[part] = part.CanCollide
-					part.CanCollide = false
+					pcall(function() part.CanCollide = false end)
 				end
 			end
 
 			local animateScript = char:FindFirstChild("Animate")
-			if animateScript and animateScript:IsA("LocalScript") then
-				savedAnimateDisabled = animateScript.Disabled
-				animateScript.Disabled = true
+			if animateScript then
+				pcall(function()
+					if animateScript:IsA("LocalScript") then
+						savedAnimateDisabled = animateScript.Disabled
+						animateScript.Disabled = true
+					end
+				end)
 			end
 		end)
 	end
 
 	pcall(function()
-		hum.PlatformStand = true
-		hum.AutoRotate = false
-		hum.WalkSpeed = 0
-		hum.JumpPower = 0
-		hum.JumpHeight = 0
+		pcall(function() hum.PlatformStand = true end)
+		pcall(function() hum.AutoRotate = false end)
+		pcall(function() hum.WalkSpeed = 0 end)
+		pcall(function() hum.JumpPower = 0 end)
+		pcall(function() hum.JumpHeight = 0 end)
 
 		local animator = hum:FindFirstChildOfClass("Animator")
 		if animator then
@@ -2276,19 +2293,23 @@ RestoreStaticModelState = function()
 		pcall(function()
 			for part, wasCollidable in pairs(savedPartCollisions) do
 				if part and part.Parent then
-					part.CanCollide = wasCollidable
+					pcall(function() part.CanCollide = wasCollidable end)
 				end
 			end
 
 			local animateScript = char:FindFirstChild("Animate")
-			if animateScript and animateScript:IsA("LocalScript") and savedAnimateDisabled ~= nil then
-				animateScript.Disabled = savedAnimateDisabled
+			if animateScript and savedAnimateDisabled ~= nil then
+				pcall(function()
+					if animateScript:IsA("LocalScript") then
+						animateScript.Disabled = savedAnimateDisabled
+					end
+				end)
 			end
 
 			if hum then
-				hum.PlatformStand = false
-				hum.AutoRotate = true
-				hum.WalkSpeed = BASE_SPEED
+				pcall(function() hum.PlatformStand = false end)
+				pcall(function() hum.AutoRotate = true end)
+				pcall(function() hum.WalkSpeed = BASE_SPEED end)
 				RestoreJumpState(hum)
 			end
 		end)
@@ -2374,9 +2395,9 @@ local function UpdateTrollModes(dt, advancePhase)
 		end
 
 		if activeCFrame then
-			myHRP.AssemblyLinearVelocity = Vector3.zero
-			myHRP.AssemblyAngularVelocity = Vector3.zero
-			myHRP.CFrame = activeCFrame
+			pcall(function() myHRP.AssemblyLinearVelocity = Vector3.zero end)
+			pcall(function() myHRP.AssemblyAngularVelocity = Vector3.zero end)
+			pcall(function() myHRP.CFrame = activeCFrame end)
 		end
 	end)
 end
@@ -2412,15 +2433,15 @@ end
 
 local function ZeroCharacterMomentum(char, hrp)
 	pcall(function()
-		if hrp and hrp:IsA("BasePart") then
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
+		if SafeIsBasePart(hrp) then
+			pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero end)
+			pcall(function() hrp.AssemblyAngularVelocity = Vector3.zero end)
 		end
 		if char then
 			for _, part in ipairs(char:GetDescendants()) do
-				if part:IsA("BasePart") then
-					part.AssemblyLinearVelocity = Vector3.zero
-					part.AssemblyAngularVelocity = Vector3.zero
+				if SafeIsBasePart(part) then
+					pcall(function() part.AssemblyLinearVelocity = Vector3.zero end)
+					pcall(function() part.AssemblyAngularVelocity = Vector3.zero end)
 				end
 			end
 		end
@@ -2436,20 +2457,24 @@ local function ApplyCoinFlightBodyNoClip(char)
 
 		pcall(function()
 			local animateScript = char:FindFirstChild("Animate")
-			if animateScript and animateScript:IsA("LocalScript") then
-				coinFlightAnimateState = animateScript.Disabled
-				animateScript.Disabled = true
+			if animateScript then
+				pcall(function()
+					if animateScript:IsA("LocalScript") then
+						coinFlightAnimateState = animateScript.Disabled
+						animateScript.Disabled = true
+					end
+				end)
 			end
 		end)
 	end
 
 	pcall(function()
 		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") then
+			if SafeIsBasePart(part) then
 				if coinFlightCollisions[part] == nil then
 					coinFlightCollisions[part] = part.CanCollide
 				end
-				part.CanCollide = false
+				pcall(function() part.CanCollide = false end)
 				if part.Name ~= "HumanoidRootPart" and coinFlightMassless[part] == nil then
 					coinFlightMassless[part] = part.Massless
 					pcall(function()
@@ -2469,7 +2494,7 @@ local function RestoreCoinFlightBodyCollision(char)
 		pcall(function()
 			for part, wasCollidable in pairs(coinFlightCollisions) do
 				if part and part.Parent then
-					part.CanCollide = wasCollidable
+					pcall(function() part.CanCollide = wasCollidable end)
 				end
 			end
 
@@ -2482,8 +2507,12 @@ local function RestoreCoinFlightBodyCollision(char)
 			end
 
 			local animateScript = char:FindFirstChild("Animate")
-			if animateScript and animateScript:IsA("LocalScript") and coinFlightAnimateState ~= nil then
-				animateScript.Disabled = coinFlightAnimateState
+			if animateScript and coinFlightAnimateState ~= nil then
+				pcall(function()
+					if animateScript:IsA("LocalScript") then
+						animateScript.Disabled = coinFlightAnimateState
+					end
+				end)
 			end
 		end)
 	end
@@ -2497,9 +2526,9 @@ local function LockCharacterPhysicsForFlight(char, hrp, hum)
 	if hum then
 		CaptureJumpState(hum)
 		pcall(function()
-			hum.AutoRotate = false
-			hum.PlatformStand = false
-			hum.Sit = false
+			pcall(function() hum.AutoRotate = false end)
+			pcall(function() hum.PlatformStand = false end)
+			pcall(function() hum.Sit = false end)
 			pcall(function()
 				hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
 				hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
@@ -2516,9 +2545,9 @@ local function RestoreCharacterPhysicsAfterFlight(char, hum)
 	RestoreCoinFlightBodyCollision(char)
 	if hum then
 		pcall(function()
-			hum.AutoRotate = true
-			hum.PlatformStand = false
-			hum.WalkSpeed = BASE_SPEED
+			pcall(function() hum.AutoRotate = true end)
+			pcall(function() hum.PlatformStand = false end)
+			pcall(function() hum.WalkSpeed = BASE_SPEED end)
 			RestoreJumpState(hum)
 			pcall(function()
 				hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
@@ -2588,13 +2617,13 @@ local function UpdateTargetedFling(char, hrp, hum, dt)
 	RestoreCoinFlightBodyCollision(char)
 	pcall(function()
 		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") then
-				part.CanCollide = true
+			if SafeIsBasePart(part) then
+				pcall(function() part.CanCollide = true end)
 			end
 		end
 
-		hum.AutoRotate = false
-		hum.PlatformStand = false
+		pcall(function() hum.AutoRotate = false end)
+		pcall(function() hum.PlatformStand = false end)
 	end)
 	StopCoinAnimations(hum)
 
@@ -2622,11 +2651,12 @@ local function UpdateTargetedFling(char, hrp, hum, dt)
 		end
 
 		local angle = FlingActionState.Phase
-		hrp.CFrame = CFrame.new(leadPos + strikeOffset)
-			* CFrame.Angles(angle * 8, angle * 9, angle * 8)
-
-		hrp.AssemblyAngularVelocity = Vector3.new(35000, 35000, 35000)
-		hrp.AssemblyLinearVelocity = strikeVelocity
+		pcall(function()
+			hrp.CFrame = CFrame.new(leadPos + strikeOffset)
+				* CFrame.Angles(angle * 8, angle * 9, angle * 8)
+		end)
+		pcall(function() hrp.AssemblyAngularVelocity = Vector3.new(35000, 35000, 35000) end)
+		pcall(function() hrp.AssemblyLinearVelocity = strikeVelocity end)
 	end)
 
 	PulseTouchWithTarget(char, targetChar)
@@ -2653,7 +2683,7 @@ StopManualKillAll = function()
 	manualKillAllAnchorCFrame = nil
 	lastKnifeAttackTick = 0
 	if not FarmingSettings.AutoFarmCoin and type(StopCoinFarmFlight) == "function" then
-		StopCoinFarmFlight()
+		pcall(StopCoinFarmFlight)
 	end
 end
 
@@ -2713,9 +2743,11 @@ local function IsCoinBagFull()
 end
 
 local function IsKnifeUsable(knifeTool)
-	if not knifeTool or not knifeTool:IsA("Tool") or not knifeTool.Parent then
+	if not knifeTool or not knifeTool.Parent then
 		return false
 	end
+	local okTool, isTool = pcall(function() return knifeTool:IsA("Tool") end)
+	if not okTool or not isTool then return false end
 	local ok, disabled = pcall(function() return knifeTool:GetAttribute("Disabled") end)
 	if ok and disabled == true then
 		return false
@@ -2788,14 +2820,16 @@ local function TriggerKnifeStab(knifeTool, targetPart)
 	if not knifeTool or not targetPart or not IsKnifeUsable(knifeTool) then return end
 
 	pcall(function()
-		knifeTool:Activate()
+		if type(knifeTool.Activate) == "function" then
+			knifeTool:Activate()
+		end
 	end)
 
 	pcall(function()
 		local eventsFolder = knifeTool:FindFirstChild("Events")
 		local stabEvent = (eventsFolder and eventsFolder:FindFirstChild("KnifeStabbed"))
 			or knifeTool:FindFirstChild("KnifeStabbed", true)
-		if stabEvent and stabEvent:IsA("RemoteEvent") then
+		if stabEvent and stabEvent:IsA("RemoteEvent") and type(stabEvent.FireServer) == "function" then
 			pcall(function()
 				stabEvent:FireServer()
 			end)
@@ -2803,20 +2837,14 @@ local function TriggerKnifeStab(knifeTool, targetPart)
 
 		local handleTouchedEvent = (eventsFolder and eventsFolder:FindFirstChild("HandleTouched"))
 			or knifeTool:FindFirstChild("HandleTouched", true)
-		if handleTouchedEvent and handleTouchedEvent:IsA("RemoteEvent") then
+		if handleTouchedEvent and handleTouchedEvent:IsA("RemoteEvent") and type(handleTouchedEvent.FireServer) == "function" then
 			pcall(function()
 				handleTouchedEvent:FireServer(targetPart)
 			end)
 		end
 
-		local fti = rawget(_G, "firetouchinterest") or (pcall(function() return firetouchinterest end) and firetouchinterest)
 		local handle = knifeTool:FindFirstChild("Handle")
-		if handle and handle:IsA("BasePart") and type(fti) == "function" then
-			pcall(function()
-				fti(handle, targetPart, 0)
-				fti(handle, targetPart, 1)
-			end)
-		end
+		SafeFireTouchInterest(handle, targetPart)
 	end)
 end
 
@@ -2839,7 +2867,7 @@ local function CollectAliveTargets()
 					or p.Character:FindFirstChild("Torso")
 					or p.Character:FindFirstChild("Head")
 
-				if IsHumanoidAlive(hum) and part and part:IsA("BasePart") then
+				if IsHumanoidAlive(hum) and SafeIsBasePart(part) then
 					table.insert(aliveTargets, {
 						Player = p,
 						Humanoid = hum,
@@ -2892,7 +2920,7 @@ local function ExecuteKnifeKillAllLoop(char, hrp, hum, anchorCFrame)
 	if not equipped then
 		if os.clock() - lastKnifeEquipTick >= 0.08 then
 			lastKnifeEquipTick = os.clock()
-			if hum then
+			if hum and type(hum.EquipTool) == "function" then
 				pcall(function() hum:EquipTool(knifeTool) end)
 			end
 		end
@@ -2913,8 +2941,10 @@ local function ExecuteKnifeKillAllLoop(char, hrp, hum, anchorCFrame)
 
 	pcall(function()
 		local handle = knifeTool and knifeTool:FindFirstChild("Handle")
-		if handle and handle:IsA("BasePart") and not handle.Anchored then
-			handle.CFrame = CFrame.lookAt(strikePoint, strikePoint + baseAnchor.LookVector)
+		if SafeIsBasePart(handle) and not handle.Anchored then
+			pcall(function()
+				handle.CFrame = CFrame.lookAt(strikePoint, strikePoint + baseAnchor.LookVector)
+			end)
 		end
 	end)
 
@@ -2926,10 +2956,10 @@ local function ExecuteKnifeKillAllLoop(char, hrp, hum, anchorCFrame)
 			local targetRoot = entry.HRP or targetPart
 
 			pcall(function()
-				if targetRoot and targetRoot:IsA("BasePart") and not targetRoot.Anchored then
-					targetRoot.CFrame = CFrame.new(strikePoint)
-					targetRoot.AssemblyLinearVelocity = Vector3.zero
-					targetRoot.AssemblyAngularVelocity = Vector3.zero
+				if SafeIsBasePart(targetRoot) and not targetRoot.Anchored then
+					pcall(function() targetRoot.CFrame = CFrame.new(strikePoint) end)
+					pcall(function() targetRoot.AssemblyLinearVelocity = Vector3.zero end)
+					pcall(function() targetRoot.AssemblyAngularVelocity = Vector3.zero end)
 				end
 			end)
 
@@ -3013,14 +3043,16 @@ local function FireGunAtPosition(gunTool, hrp, aimPos)
 	if gunTool then
 		pcall(function()
 			local shootEvent = gunTool:FindFirstChild("Shoot", true)
-			if shootEvent and shootEvent:IsA("RemoteEvent") then
+			if shootEvent and shootEvent:IsA("RemoteEvent") and type(shootEvent.FireServer) == "function" then
 				shootEvent:FireServer(originCFrame, targetCFrame)
 				fired = true
 			end
 		end)
 		if not fired then
 			pcall(function()
-				gunTool:Activate()
+				if type(gunTool.Activate) == "function" then
+					gunTool:Activate()
+				end
 			end)
 		end
 	end
@@ -3044,7 +3076,7 @@ local function TryAutoShootMurdererWhenFullBag(char, hrp, hum)
 	if not equipped then
 		if os.clock() - lastEquipTick >= 0.2 then
 			lastEquipTick = os.clock()
-			if hum then
+			if hum and type(hum.EquipTool) == "function" then
 				pcall(function() hum:EquipTool(gunTool) end)
 			end
 		end
@@ -3060,25 +3092,29 @@ local function TryAutoShootMurdererWhenFullBag(char, hrp, hum)
 	end
 
 	local savedCFrame = nil
-	if hrp and hrp:IsA("BasePart") then
+	if SafeIsBasePart(hrp) then
 		pcall(function()
 			savedCFrame = hrp.CFrame
-			hrp.CFrame = CFrame.new(targetPart.Position)
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
+			pcall(function() hrp.CFrame = CFrame.new(targetPart.Position) end)
+			pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero end)
+			pcall(function() hrp.AssemblyAngularVelocity = Vector3.zero end)
 		end)
 	end
 
-	ShootAtMurderer()
+	pcall(ShootAtMurderer)
 
 	if savedCFrame and hrp and hrp.Parent and RunService then
 		SpawnTracked(function()
-			pcall(function() RunService.Heartbeat:Wait() end)
+			pcall(function()
+				if RunService.Heartbeat then
+					RunService.Heartbeat:Wait()
+				end
+			end)
 			if Alive and hrp and hrp.Parent and savedCFrame then
 				pcall(function()
-					hrp.CFrame = savedCFrame
-					hrp.AssemblyLinearVelocity = Vector3.zero
-					hrp.AssemblyAngularVelocity = Vector3.zero
+					pcall(function() hrp.CFrame = savedCFrame end)
+					pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero end)
+					pcall(function() hrp.AssemblyAngularVelocity = Vector3.zero end)
 				end)
 			end
 		end)
@@ -3099,13 +3135,13 @@ local function UpdateFlingMurderer(char, hrp, hum, dt)
 	RestoreCoinFlightBodyCollision(char)
 	pcall(function()
 		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") then
-				part.CanCollide = true
+			if SafeIsBasePart(part) then
+				pcall(function() part.CanCollide = true end)
 			end
 		end
 
-		hum.AutoRotate = false
-		hum.PlatformStand = false
+		pcall(function() hum.AutoRotate = false end)
+		pcall(function() hum.PlatformStand = false end)
 	end)
 	StopCoinAnimations(hum)
 
@@ -3120,13 +3156,15 @@ local function UpdateFlingMurderer(char, hrp, hum, dt)
 			math.sin(flingPhase) * 0.9
 		)
 
-		hrp.CFrame = CFrame.lookAt(leadPos + offset, targetPart.Position)
-		hrp.AssemblyAngularVelocity = Vector3.new(2500, 2500, 2500)
-		hrp.AssemblyLinearVelocity = Vector3.new(
-			math.cos(flingPhase) * 180,
-			120,
-			math.sin(flingPhase) * 180
-		)
+		pcall(function() hrp.CFrame = CFrame.lookAt(leadPos + offset, targetPart.Position) end)
+		pcall(function() hrp.AssemblyAngularVelocity = Vector3.new(2500, 2500, 2500) end)
+		pcall(function()
+			hrp.AssemblyLinearVelocity = Vector3.new(
+				math.cos(flingPhase) * 180,
+				120,
+				math.sin(flingPhase) * 180
+			)
+		end)
 	end)
 
 	return true
@@ -3277,7 +3315,7 @@ local function UpdateCoinAutoFarm(dt)
 		local distance = delta.Magnitude
 
 		local flightSpeed = FarmingSettings.FarmSpeed or BASE_SPEED
-		hum.WalkSpeed = flightSpeed
+		pcall(function() hum.WalkSpeed = flightSpeed end)
 		local stepDist = flightSpeed * stepDt
 
 		local nextPos
@@ -3291,13 +3329,13 @@ local function UpdateCoinAutoFarm(dt)
 
 		if FarmingSettings.UndergroundMode then
 			local lookAhead = nextPos + Vector3.new(0, 1, 0)
-			hrp.CFrame = CFrame.lookAt(nextPos, lookAhead)
+			pcall(function() hrp.CFrame = CFrame.lookAt(nextPos, lookAhead) end)
 		else
 			local moveDir = baseCoinPos - nextPos
 			if moveDir.Magnitude > 0.001 then
-				hrp.CFrame = CFrame.lookAt(nextPos, nextPos + moveDir.Unit)
+				pcall(function() hrp.CFrame = CFrame.lookAt(nextPos, nextPos + moveDir.Unit) end)
 			else
-				hrp.CFrame = CFrame.new(nextPos)
+				pcall(function() hrp.CFrame = CFrame.new(nextPos) end)
 			end
 		end
 	end)
@@ -3351,7 +3389,7 @@ local function IngestRolesTable(data, replaceAll)
 	SyncHeroStates()
 
 	if type(UpdateESP) == "function" then
-		UpdateESP()
+		pcall(UpdateESP)
 	end
 end
 
@@ -3393,7 +3431,7 @@ SpawnTracked(function()
 		local hasAnyGunDrop = false
 		pcall(function()
 			for _, obj in ipairs(Workspace:GetDescendants()) do
-				if obj.Name == "GunDrop" and obj:IsA("BasePart") and obj.Parent then
+				if obj.Name == "GunDrop" and SafeIsBasePart(obj) and obj.Parent then
 					hasAnyGunDrop = true
 					if not TrackedDrops[obj] then
 						TrackedDrops[obj] = true
@@ -3408,7 +3446,7 @@ SpawnTracked(function()
 									if p and roleEntry and roleEntry.Role == "Innocent" and not roleEntry.Dead then
 										if IsSheriffDead() or not HasAnyAliveHero() then
 											HeroPlayers[p] = true
-											if type(UpdateESP) == "function" then UpdateESP() end
+											if type(UpdateESP) == "function" then pcall(UpdateESP) end
 										end
 									end
 								end
@@ -3440,7 +3478,7 @@ SpawnTracked(function()
 						local originalCFrame = nil
 						pcall(function()
 							originalCFrame = hrp.CFrame
-							hrp.CFrame = gunDrop.CFrame + Vector3.new(0, 2, 0)
+							pcall(function() hrp.CFrame = gunDrop.CFrame + Vector3.new(0, 2, 0) end)
 						end)
 
 						if originalCFrame then
@@ -3474,7 +3512,9 @@ ShootAtMurderer = function()
 	if not equipped then
 		if os.clock() - lastEquipTick >= 0.2 then
 			lastEquipTick = os.clock()
-			pcall(function() hum:EquipTool(gunTool) end)
+			if type(hum.EquipTool) == "function" then
+				pcall(function() hum:EquipTool(gunTool) end)
+			end
 		end
 		task.wait(0.1)
 		gunTool, equipped = FindGunTool()
@@ -3499,7 +3539,7 @@ end
 
 if ShootButton then
 	MakeDraggableActionButton(ShootButton, function()
-		ShootAtMurderer()
+		pcall(ShootAtMurderer)
 	end)
 end
 
@@ -3511,7 +3551,7 @@ UpdateESP = function()
 	for _, p in ipairs(list) do
 		if p and p ~= Player and p.Character then
 			local hrp = p.Character:FindFirstChild("HumanoidRootPart")
-			if hrp and hrp:IsA("BasePart") then
+			if SafeIsBasePart(hrp) then
 				local roleType = GetPlayerRole(p)
 				local isEnabledForRole =
 					(roleType == "Murderer" and ESP_Settings.Murderer) or
@@ -3569,36 +3609,44 @@ UpdateESP = function()
 					if espData then
 						pcall(function()
 							if espData.Highlight then
-								espData.Highlight.OutlineColor = Color3.new(1, 1, 1)
+								pcall(function() espData.Highlight.OutlineColor = Color3.new(1, 1, 1) end)
 							end
 
 							if roleType == "Murderer" then
 								local espColor = Colors.Red
-								if espData.Highlight then espData.Highlight.FillColor = espColor end
+								if espData.Highlight then pcall(function() espData.Highlight.FillColor = espColor end) end
 								if espData.Label then
-									espData.Label.Text = IsHoldingKnife(p) and "[Murderer equips knife]" or "[Murderer]"
-									espData.Label.TextColor3 = espColor
+									pcall(function()
+										espData.Label.Text = IsHoldingKnife(p) and "[Murderer equips knife]" or "[Murderer]"
+										espData.Label.TextColor3 = espColor
+									end)
 								end
 							elseif roleType == "Sheriff" then
 								local espColor = Colors.Blue
-								if espData.Highlight then espData.Highlight.FillColor = espColor end
+								if espData.Highlight then pcall(function() espData.Highlight.FillColor = espColor end) end
 								if espData.Label then
-									espData.Label.Text = "[Sheriff]"
-									espData.Label.TextColor3 = espColor
+									pcall(function()
+										espData.Label.Text = "[Sheriff]"
+										espData.Label.TextColor3 = espColor
+									end)
 								end
 							elseif roleType == "Hero" then
 								local espColor = Colors.Yellow
-								if espData.Highlight then espData.Highlight.FillColor = espColor end
+								if espData.Highlight then pcall(function() espData.Highlight.FillColor = espColor end) end
 								if espData.Label then
-									espData.Label.Text = "[Hero]"
-									espData.Label.TextColor3 = espColor
+									pcall(function()
+										espData.Label.Text = "[Hero]"
+										espData.Label.TextColor3 = espColor
+									end)
 								end
 							elseif roleType == "Innocent" then
 								local espColor = Colors.Green
-								if espData.Highlight then espData.Highlight.FillColor = espColor end
+								if espData.Highlight then pcall(function() espData.Highlight.FillColor = espColor end) end
 								if espData.Label then
-									espData.Label.Text = "[Innocent]"
-									espData.Label.TextColor3 = espColor
+									pcall(function()
+										espData.Label.Text = "[Innocent]"
+										espData.Label.TextColor3 = espColor
+									end)
 								end
 							end
 						end)
@@ -3619,29 +3667,30 @@ SpawnTracked(function()
 	while Alive do
 		task.wait(0.15)
 		if not Alive then break end
-		UpdateESP()
+		pcall(UpdateESP)
 	end
 end)
 
 if RunService then
 	Connect(RunService.Heartbeat, function(dt)
 		if not Alive then return end
-		UpdateTrollModes(dt, true)
+		pcall(UpdateTrollModes, dt, true)
 
 		local char, hrp, hum = GetCharAndParts(Player)
 		if char and hrp and hum and IsHumanoidAlive(hum) then
 			if FlingActionState.Active then
-				UpdateTargetedFling(char, hrp, hum, dt)
+				pcall(UpdateTargetedFling, char, hrp, hum, dt)
 				return
 			end
 
 			local didManualKillAll = false
 			if MurdererCombatSettings.KillAllButtonEnabled and MurdererCombatSettings.KillAllTriggered then
-				didManualKillAll = TryManualKillAll(char, hrp, hum)
+				local okK, resK = pcall(TryManualKillAll, char, hrp, hum)
+				didManualKillAll = okK and resK == true
 			end
 
 			if not didManualKillAll then
-				UpdateCoinAutoFarm(dt)
+				pcall(UpdateCoinAutoFarm, dt)
 			end
 		end
 	end)
@@ -3649,7 +3698,7 @@ if RunService then
 	Connect(RunService.RenderStepped, function(dt)
 		if not Alive then return end
 
-		UpdateTrollModes(dt, false)
+		pcall(UpdateTrollModes, dt, false)
 
 		local rainbow = Color3.fromHSV((os.clock() * 0.25) % 1, 0.85, 1)
 		if RainbowOutline and MainStroke then
@@ -3710,10 +3759,10 @@ if RunService then
 		end
 
 		local currentCamera = Workspace and Workspace.CurrentCamera
-		local _, hasGunInHand = UpdateAimbotState(true)
-		if AimbotSettings.Enabled and hasGunInHand and Player and Player.Character and Player.Character:FindFirstChild("HumanoidRootPart") and currentCamera then
+		local okAim, _, hasGunInHand = pcall(UpdateAimbotState, true)
+		if okAim and AimbotSettings.Enabled and hasGunInHand and Player and Player.Character and Player.Character:FindFirstChild("HumanoidRootPart") and currentCamera then
 			local _, targetPart = FindMurdererShootTarget()
-			if targetPart then
+			if SafeIsBasePart(targetPart) then
 				pcall(function()
 					currentCamera.CFrame = CFrame.new(currentCamera.CFrame.Position, targetPart.Position)
 				end)
@@ -3764,9 +3813,9 @@ local function SetupPlayer(p)
 	Connect(p.CharacterRemoving, function()
 		if p == Player then
 			savedJumpState = nil
-			if type(StopTargetedFling) == "function" then StopTargetedFling() end
-			if type(StopManualKillAll) == "function" then StopManualKillAll() end
-			if type(StopCoinFarmFlight) == "function" then StopCoinFarmFlight() end
+			if type(StopTargetedFling) == "function" then pcall(StopTargetedFling) end
+			if type(StopManualKillAll) == "function" then pcall(StopManualKillAll) end
+			if type(StopCoinFarmFlight) == "function" then pcall(StopCoinFarmFlight) end
 		end
 		RemoveESP(p)
 		HeroPlayers[p] = nil
@@ -3774,14 +3823,14 @@ local function SetupPlayer(p)
 	Connect(p.CharacterAdded, function()
 		if p == Player then
 			savedJumpState = nil
-			if type(StopTargetedFling) == "function" then StopTargetedFling() end
-			if type(StopManualKillAll) == "function" then StopManualKillAll() end
-			if type(StopCoinFarmFlight) == "function" then StopCoinFarmFlight() end
+			if type(StopTargetedFling) == "function" then pcall(StopTargetedFling) end
+			if type(StopManualKillAll) == "function" then pcall(StopManualKillAll) end
+			if type(StopCoinFarmFlight) == "function" then pcall(StopCoinFarmFlight) end
 		end
 		RemoveESP(p)
 		HeroPlayers[p] = nil
 		DelayTracked(0.1, function()
-			if Alive and type(UpdateESP) == "function" then UpdateESP() end
+			if Alive and type(UpdateESP) == "function" then pcall(UpdateESP) end
 		end)
 	end)
 end
