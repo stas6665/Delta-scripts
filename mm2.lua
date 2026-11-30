@@ -98,6 +98,7 @@ end
 
 local State = {
 	Alive = true,
+	ActivePage = "Farming",
 	Colors = {
 		Red = Color3.fromRGB(220, 45, 55),
 		Blue = Color3.fromRGB(45, 115, 230),
@@ -500,16 +501,52 @@ local function ApplyTransparency()
 	UI.MainStroke.Transparency = 0
 end
 
-local function ApplyNormalTheme()
-	local background = Color3.fromRGB(24, 24, 28)
+local function ApplyNormalTheme(themeBackground)
+	local background = themeBackground or Color3.fromRGB(24, 24, 28)
+	local headerBg = Color3.fromRGB(17, 17, 20)
+	local sidebarBg = Color3.fromRGB(19, 19, 23)
+	local headerBtnBg = Color3.fromRGB(38, 38, 43)
+	local rowBg = Color3.fromRGB(34, 34, 39)
+	local inactiveTabBg = Color3.fromRGB(28, 28, 34)
+
 	UI.Main.BackgroundColor3 = background
 	UI.Body.BackgroundColor3 = background
-	UI.Header.BackgroundColor3 = Color3.fromRGB(17, 17, 20)
-	UI.HeaderCover.BackgroundColor3 = UI.Header.BackgroundColor3
-	UI.Sidebar.BackgroundColor3 = Color3.fromRGB(19, 19, 23)
+	UI.Header.BackgroundColor3 = headerBg
+	UI.HeaderCover.BackgroundColor3 = headerBg
+	UI.Sidebar.BackgroundColor3 = sidebarBg
+
+	if UI.MinimizeButton then
+		UI.MinimizeButton.BackgroundColor3 = headerBtnBg
+	end
+	if UI.SettingsButton then
+		UI.SettingsButton.BackgroundColor3 = headerBtnBg
+	end
+	if UI.CloseButton then
+		UI.CloseButton.BackgroundColor3 = headerBtnBg
+	end
+
+	for key, tab in pairs(UI.Tabs) do
+		tab.BackgroundColor3 = (key == State.ActivePage) and State.Accent or inactiveTabBg
+	end
+
+	for _, rec in ipairs(UI.ActionButtonRecords) do
+		rec.Button.BackgroundColor3 = rowBg
+		rec.Stroke.Color = State.Accent
+	end
+
+	for _, record in ipairs(UI.ToggleRecords) do
+		record.Row.BackgroundColor3 = rowBg
+		UpdateToggleAppearance(record)
+	end
+
+	for _, record in ipairs(UI.AccordionRecords) do
+		record.Container.BackgroundColor3 = rowBg
+		record.Head.TextColor3 = Color3.new(1, 1, 1)
+	end
 end
 
 local function ShowPage(pageName)
+	State.ActivePage = pageName
 	for key, page in pairs(UI.Pages) do
 		page.Visible = (key == pageName)
 	end
@@ -850,24 +887,6 @@ local function BuildUI()
 			Fn.StopCoinFarmFlight()
 		end
 	end)
-	Toggle(UI.Pages.Farming, "Underground Coin Farm", function(state)
-		State.Farming.UndergroundMode = state
-	end)
-	Toggle(UI.Pages.Farming, "Fling Murderer (When Full Bag)", function(state)
-		State.Farming.FlingMurdererWhenFullBag = state
-		if not state and Fn.StopCoinFarmFlight then
-			Fn.StopCoinFarmFlight()
-		end
-	end)
-	Toggle(UI.Pages.Farming, "Shoot Murderer (When Full Bag)", function(state)
-		State.Farming.ShootMurdererWhenFullBag = state
-	end)
-	Toggle(UI.Pages.Farming, "Kill All (When Full Bag)", function(state)
-		State.Farming.KillAllWhenFullBag = state
-		if not state and Fn.StopCoinFarmFlight then
-			Fn.StopCoinFarmFlight()
-		end
-	end)
 
 	do
 		local sliderLabel = Label(UI.Pages.Farming, "Farm Speed: " .. State.Farming.FarmSpeed)
@@ -945,6 +964,25 @@ local function BuildUI()
 			end
 		end)
 	end
+
+	Toggle(UI.Pages.Farming, "Underground Coin Farm", function(state)
+		State.Farming.UndergroundMode = state
+	end)
+	Toggle(UI.Pages.Farming, "Fling Murderer (When Full Bag)", function(state)
+		State.Farming.FlingMurdererWhenFullBag = state
+		if not state and Fn.StopCoinFarmFlight then
+			Fn.StopCoinFarmFlight()
+		end
+	end)
+	Toggle(UI.Pages.Farming, "Shoot Murderer (When Full Bag)", function(state)
+		State.Farming.ShootMurdererWhenFullBag = state
+	end)
+	Toggle(UI.Pages.Farming, "Kill All (When Full Bag)", function(state)
+		State.Farming.KillAllWhenFullBag = state
+		if not state and Fn.StopCoinFarmFlight then
+			Fn.StopCoinFarmFlight()
+		end
+	end)
 
 	Label(UI.Pages.ESP, "ROLE ESP")
 	Toggle(UI.Pages.ESP, "ESP Murderer", function(state) State.ESP.Murderer = state; if Fn.UpdateESP then Fn.UpdateESP() end end)
@@ -1211,7 +1249,7 @@ local function BuildUI()
 		State.Troll.EvilSpeed = val
 	end)
 
-	Label(UI.Pages.Fling, "FLING OUT OF MAP")
+	Label(UI.Pages.Fling, "FLING DOWN")
 	RectangularActionButton(UI.Pages.Fling, "Fling Sheriff/Hero", function()
 		if Fn.StartTargetedFling then Fn.StartTargetedFling("SheriffHero") end
 	end)
@@ -1386,35 +1424,15 @@ local function BuildUI()
 		else
 			State.RainbowTheme = false
 			State.Accent = State.Colors[colorName]
-			ApplyNormalTheme()
-
 			local background = State.ThemeColors[colorName]
-			UI.Main.BackgroundColor3 = background
-			UI.Body.BackgroundColor3 = background
-			UI.Tabs.Farming.BackgroundColor3 = State.Accent
-			UI.Tabs.ESP.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
-			UI.Tabs.Sheriff.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
-			UI.Tabs.Murderer.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
-			UI.Tabs.Troll.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
-			UI.Tabs.Fling.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+			ApplyNormalTheme(background)
+
 			if UI.FarmSpeedSliderFill then
 				UI.FarmSpeedSliderFill.BackgroundColor3 = State.Accent
 			end
 			UI.TrollSliderFill.BackgroundColor3 = State.Accent
 			UI.EvilTrollSliderFill.BackgroundColor3 = State.Accent
 			UI.SliderFill.BackgroundColor3 = State.Accent
-
-			for _, rec in ipairs(UI.ActionButtonRecords) do
-				rec.Stroke.Color = State.Accent
-			end
-
-			for _, record in ipairs(UI.ToggleRecords) do
-				UpdateToggleAppearance(record)
-			end
-
-			for _, record in ipairs(UI.AccordionRecords) do
-				record.Head.TextColor3 = Color3.new(1, 1, 1)
-			end
 
 			UI.MainStroke.Color = State.OutlineColor
 			ApplyTransparency()
@@ -2135,6 +2153,47 @@ local function RestoreCharacterPhysicsAfterFlight(char, hum)
 	ZeroCharacterMomentum(char, hrp)
 end
 
+local function PrepareCharacterForDownwardFling(char, hrp, hum)
+	RestoreCoinFlightBodyCollision(char)
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.CanCollide = true
+		end
+	end
+	if hum then
+		CaptureJumpState(hum)
+		hum.AutoRotate = false
+		hum.PlatformStand = false
+		hum.Sit = false
+		StopCoinAnimations(hum)
+	end
+	if hrp and hrp:IsA("BasePart") then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end
+end
+
+local function ApplyDownwardPushAgainstTarget(char, hrp, targetChar, targetPart, dt)
+	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
+	State.FlingPhase = (State.FlingPhase + stepDt * 220) % (math.pi * 2)
+
+	local targetVel = targetPart.AssemblyLinearVelocity or Vector3.zero
+	local leadPos = targetPart.Position + (targetVel * 0.05)
+
+	local strikePos = Vector3.new(
+		leadPos.X + math.cos(State.FlingPhase) * 0.35,
+		leadPos.Y + 1.85,
+		leadPos.Z + math.sin(State.FlingPhase) * 0.35
+	)
+
+	local angle = State.FlingPhase
+	hrp.CFrame = CFrame.new(strikePos) * CFrame.Angles(angle * 7, angle * 11, angle * 7)
+	hrp.AssemblyLinearVelocity = Vector3.new(0, -1400, 0)
+	hrp.AssemblyAngularVelocity = Vector3.new(25000, 35000, 25000)
+
+	PulseTouchWithTarget(char, targetChar)
+end
+
 Fn.StartTargetedFling = function(mode)
 	local char = Player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -2143,14 +2202,12 @@ Fn.StartTargetedFling = function(mode)
 		return
 	end
 
-	if not State.FlingAction.Active then
-		State.FlingAction.AnchorCFrame = hrp.CFrame
-	end
+	State.FlingAction.AnchorCFrame = hrp.CFrame
 	State.FlingAction.Active = true
 	State.FlingAction.Mode = mode
 	State.FlingAction.StartedAt = tick()
 	State.FlingAction.Phase = 0
-	hrp.AssemblyAngularVelocity = Vector3.new(35000, 35000, 35000)
+	PrepareCharacterForDownwardFling(char, hrp, hum)
 end
 
 Fn.StopTargetedFling = function()
@@ -2179,7 +2236,7 @@ local function UpdateTargetedFling(char, hrp, hum, dt)
 	end
 
 	local elapsed = tick() - State.FlingAction.StartedAt
-	if elapsed > 1.9 then
+	if elapsed > 2.2 then
 		Fn.StopTargetedFling()
 		return false
 	end
@@ -2202,50 +2259,8 @@ local function UpdateTargetedFling(char, hrp, hum, dt)
 		return false
 	end
 
-	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
-	State.FlingAction.Phase = (State.FlingAction.Phase + stepDt * 180) % (math.pi * 2)
-
-	RestoreCoinFlightBodyCollision(char)
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") then
-			part.CanCollide = true
-		end
-	end
-
-	hum.AutoRotate = false
-	hum.PlatformStand = false
-	StopCoinAnimations(hum)
-
-	local targetVel = targetPart.AssemblyLinearVelocity or Vector3.zero
-	local leadPos = targetPart.Position + (targetVel * 0.06)
-
-	local strikeStep = math.floor(elapsed * 32) % 4
-	local strikeOffset = Vector3.zero
-	local strikeVelocity = Vector3.zero
-	local strikeSpeed = 750
-
-	if strikeStep == 0 then
-		strikeOffset = Vector3.new(-0.85, 0, 0)
-		strikeVelocity = Vector3.new(strikeSpeed, 80, 0)
-	elseif strikeStep == 1 then
-		strikeOffset = Vector3.new(0, 1.35, 0)
-		strikeVelocity = Vector3.new(0, -strikeSpeed, 0)
-	elseif strikeStep == 2 then
-		strikeOffset = Vector3.new(0.85, 0, 0)
-		strikeVelocity = Vector3.new(-strikeSpeed, 80, 0)
-	else
-		strikeOffset = Vector3.new(0, 1.35, 0)
-		strikeVelocity = Vector3.new(strikeSpeed * 0.35, -strikeSpeed, 0)
-	end
-
-	local angle = State.FlingAction.Phase
-	hrp.CFrame = CFrame.new(leadPos + strikeOffset)
-		* CFrame.Angles(angle * 8, angle * 9, angle * 8)
-
-	hrp.AssemblyAngularVelocity = Vector3.new(35000, 35000, 35000)
-	hrp.AssemblyLinearVelocity = strikeVelocity
-
-	PulseTouchWithTarget(char, targetChar)
+	PrepareCharacterForDownwardFling(char, hrp, hum)
+	ApplyDownwardPushAgainstTarget(char, hrp, targetChar, targetPart, dt)
 
 	return true
 end
@@ -2666,37 +2681,8 @@ local function UpdateFlingMurderer(char, hrp, hum, dt)
 		return false
 	end
 
-	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
-	State.FlingPhase = (State.FlingPhase + stepDt * 40) % (math.pi * 2)
-
-	RestoreCoinFlightBodyCollision(char)
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") then
-			part.CanCollide = true
-		end
-	end
-
-	hum.AutoRotate = false
-	hum.PlatformStand = false
-	StopCoinAnimations(hum)
-
-	local targetHRP = targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart")
-	local targetVel = targetHRP and targetHRP.AssemblyLinearVelocity or Vector3.zero
-
-	local leadPos = targetPart.Position + (targetVel * 0.08)
-	local offset = Vector3.new(
-		math.cos(State.FlingPhase) * 0.9,
-		math.sin(State.FlingPhase * 2) * 0.35,
-		math.sin(State.FlingPhase) * 0.9
-	)
-
-	hrp.CFrame = CFrame.lookAt(leadPos + offset, targetPart.Position)
-	hrp.AssemblyAngularVelocity = Vector3.new(2500, 2500, 2500)
-	hrp.AssemblyLinearVelocity = Vector3.new(
-		math.cos(State.FlingPhase) * 180,
-		120,
-		math.sin(State.FlingPhase) * 180
-	)
+	PrepareCharacterForDownwardFling(char, hrp, hum)
+	ApplyDownwardPushAgainstTarget(char, hrp, targetPlayer.Character, targetPart, dt)
 
 	return true
 end
@@ -2709,16 +2695,20 @@ local function IsValidCoinVisual(visual)
 		and visual:IsDescendantOf(Workspace)
 end
 
-local function FindCoinVisualPart(entry)
-	if not entry or not entry.Parent or not entry:IsDescendantOf(Workspace) then
+local function FindCoinVisualPart(coinServer)
+	if not coinServer or not coinServer.Parent or not coinServer:IsDescendantOf(Workspace) then
 		return nil
 	end
 
-	if entry:IsA("BasePart") and entry.Name == "CoinVisual" then
-		return entry
+	if coinServer:IsA("BasePart") and coinServer.Name == "CoinVisual" then
+		return coinServer
 	end
 
-	local visual = entry:FindFirstChild("CoinVisual", true)
+	local visual = coinServer:FindFirstChild("CoinVisual")
+	if not visual then
+		visual = coinServer:FindFirstChild("CoinVisual", true)
+	end
+
 	if visual and visual:IsA("BasePart") and visual.Parent and visual:IsDescendantOf(Workspace) then
 		return visual
 	end
@@ -2726,29 +2716,57 @@ local function FindCoinVisualPart(entry)
 	return nil
 end
 
-local function GetSortedCoinVisuals(fromPos)
-	local entries = {}
+local function CollectCoinContainers()
+	local containers = {}
 	local seen = {}
 
-	local function AddVisual(visual)
-		if IsValidCoinVisual(visual) and not seen[visual] then
-			seen[visual] = true
-			table.insert(entries, {
-				Part = visual,
-				Dist = (visual.Position - fromPos).Magnitude
-			})
+	for _, mapObj in ipairs(Workspace:GetChildren()) do
+		local coinContainer = mapObj:FindFirstChild("CoinContainer")
+		if coinContainer and not seen[coinContainer] then
+			seen[coinContainer] = true
+			table.insert(containers, coinContainer)
 		end
 	end
 
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj.Name == "CoinContainer" then
-			for _, child in ipairs(obj:GetChildren()) do
-				if child.Name == "Coin_Server" or child:FindFirstChild("CoinVisual", true) then
-					AddVisual(FindCoinVisualPart(child))
-				end
+	local directContainer = Workspace:FindFirstChild("CoinContainer")
+	if directContainer and not seen[directContainer] then
+		seen[directContainer] = true
+		table.insert(containers, directContainer)
+	end
+
+	if #containers == 0 then
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if obj.Name == "CoinContainer" and not seen[obj] then
+				seen[obj] = true
+				table.insert(containers, obj)
 			end
-		elseif obj.Name == "Coin_Server" then
-			AddVisual(FindCoinVisualPart(obj))
+		end
+	end
+
+	return containers
+end
+
+local function GetSortedCoinVisuals(fromPos)
+	local entries = {}
+	local seen = {}
+	local containers = CollectCoinContainers()
+
+	local function AddFromCoinServer(coinServer)
+		if coinServer and coinServer.Name == "Coin_Server" then
+			local visual = FindCoinVisualPart(coinServer)
+			if IsValidCoinVisual(visual) and not seen[visual] then
+				seen[visual] = true
+				table.insert(entries, {
+					Part = visual,
+					Dist = (visual.Position - fromPos).Magnitude
+				})
+			end
+		end
+	end
+
+	for _, container in ipairs(containers) do
+		for _, child in ipairs(container:GetChildren()) do
+			AddFromCoinServer(child)
 		end
 	end
 
@@ -2757,6 +2775,84 @@ local function GetSortedCoinVisuals(fromPos)
 	end)
 
 	return entries
+end
+
+local function BuildCoinFacingCFrame(position, coinPos)
+	local flatLook = Vector3.new(coinPos.X - position.X, 0, coinPos.Z - position.Z)
+	if flatLook.Magnitude > 0.001 then
+		return CFrame.lookAt(position, position + flatLook.Unit)
+	end
+	return CFrame.new(position)
+end
+
+local function BuildUndergroundFaceUpCrawlCFrame(position, coinPos)
+	local flatLook = Vector3.new(coinPos.X - position.X, 0, coinPos.Z - position.Z)
+	local moveDir = flatLook.Magnitude > 0.001 and flatLook.Unit or Vector3.new(0, 0, -1)
+	local faceUp = Vector3.new(0, 1, 0)
+	local right = moveDir:Cross(faceUp)
+	if right.Magnitude < 0.001 then
+		right = Vector3.new(1, 0, 0)
+	else
+		right = right.Unit
+	end
+	local crawlForward = faceUp:Cross(right).Unit
+	return CFrame.fromMatrix(position, right, faceUp, -crawlForward)
+end
+
+local function GetFeetCenterAndOffsetFromHRP(char, hrp)
+	local legPartNames = {
+		"LeftFoot", "RightFoot",
+		"LeftLowerLeg", "RightLowerLeg",
+		"Left Leg", "Right Leg"
+	}
+
+	local sumY = 0
+	local count = 0
+
+	if char then
+		for _, partName in ipairs(legPartNames) do
+			local limb = char:FindFirstChild(partName)
+			if limb and limb:IsA("BasePart") then
+				sumY = sumY + limb.Position.Y
+				count = count + 1
+			end
+		end
+	end
+
+	if count > 0 and hrp and hrp:IsA("BasePart") then
+		local avgFeetY = sumY / count
+		return avgFeetY, hrp.Position.Y - avgFeetY
+	end
+
+	local fallbackOffset = 2.8
+	return (hrp and hrp.Position.Y or 0) - fallbackOffset, fallbackOffset
+end
+
+local function PulseFeetTouchWithCoin(char, hrp, coinVisual)
+	if typeof(firetouchinterest) ~= "function" or not char or not IsValidCoinVisual(coinVisual) then
+		return
+	end
+
+	local legNames = {
+		"LeftFoot", "RightFoot",
+		"LeftLowerLeg", "RightLowerLeg",
+		"Left Leg", "Right Leg"
+	}
+
+	pcall(function()
+		for _, partName in ipairs(legNames) do
+			local limb = char:FindFirstChild(partName)
+			if limb and limb:IsA("BasePart") then
+				firetouchinterest(limb, coinVisual, 0)
+				firetouchinterest(limb, coinVisual, 1)
+			end
+		end
+
+		if hrp and hrp:IsA("BasePart") then
+			firetouchinterest(hrp, coinVisual, 0)
+			firetouchinterest(hrp, coinVisual, 1)
+		end
+	end)
 end
 
 local function UpdateCoinAutoFarm(dt)
@@ -2805,30 +2901,25 @@ local function UpdateCoinAutoFarm(dt)
 	State.FlingPhase = 0
 	State.KillAllAnchorCFrame = nil
 
-	if not IsValidCoinVisual(State.LockedCoinVisual) then
-		local sortedCoins = GetSortedCoinVisuals(hrp.Position)
-		local targetEntry = sortedCoins[1]
-		State.LockedCoinVisual = targetEntry and targetEntry.Part or nil
-	end
+	local _, hrpToFeetOffset = GetFeetCenterAndOffsetFromHRP(char, hrp)
+	local sortedCoins = GetSortedCoinVisuals(hrp.Position)
+	local targetEntry = sortedCoins[1]
+	local targetCoin = targetEntry and targetEntry.Part or nil
 
-	if not IsValidCoinVisual(State.LockedCoinVisual) then
+	if not IsValidCoinVisual(targetCoin) then
 		ClearLockedCoin()
 		RestoreCoinFlightBodyCollision(char)
 		return
 	end
+
+	State.LockedCoinVisual = targetCoin
 
 	ApplyCoinFlightBodyNoClip(char)
 	LockCharacterPhysicsForFlight(char, hrp, hum)
 
 	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
 	local currentPos = hrp.Position
-	local baseCoinPos = State.LockedCoinVisual.Position
-	local targetPos = State.Farming.UndergroundMode
-		and (baseCoinPos + Vector3.new(0, State.UndergroundYOffset, 0))
-		or baseCoinPos
-
-	local delta = targetPos - currentPos
-	local distance = delta.Magnitude
+	local baseCoinPos = targetCoin.Position
 
 	local flightSpeed = State.Farming.FarmSpeed or State.BaseSpeed
 	hum.WalkSpeed = flightSpeed
@@ -2836,31 +2927,51 @@ local function UpdateCoinAutoFarm(dt)
 
 	local reachedCoin = false
 	local nextPos
-	local touchRadius = State.Farming.UndergroundMode and 1.8 or 1.5
-	if distance <= touchRadius or distance <= stepDist then
-		nextPos = State.Farming.UndergroundMode and baseCoinPos or targetPos
-		reachedCoin = true
-	else
-		nextPos = currentPos + (delta.Unit * stepDist)
-	end
 
 	if State.Farming.UndergroundMode then
-		local lookAhead = nextPos + Vector3.new(0, 1, 0)
-		hrp.CFrame = CFrame.lookAt(nextPos, lookAhead)
-	else
-		local moveDir = baseCoinPos - nextPos
-		if moveDir.Magnitude > 0.001 then
-			hrp.CFrame = CFrame.lookAt(nextPos, nextPos + moveDir.Unit)
+		local crawlY = baseCoinPos.Y + State.UndergroundYOffset
+		local goalPos = Vector3.new(baseCoinPos.X, crawlY, baseCoinPos.Z)
+		local toGoal = goalPos - currentPos
+		local distance = toGoal.Magnitude
+
+		if distance <= 0.45 or distance <= stepDist then
+			nextPos = goalPos
+			reachedCoin = true
 		else
-			hrp.CFrame = CFrame.new(nextPos)
+			nextPos = currentPos + (toGoal.Unit * stepDist)
+		end
+
+		hrp.CFrame = BuildUndergroundFaceUpCrawlCFrame(nextPos, baseCoinPos)
+		ZeroCharacterMomentum(char, hrp)
+
+		local horizDistToCoin = (Vector3.new(baseCoinPos.X, 0, baseCoinPos.Z) - Vector3.new(nextPos.X, 0, nextPos.Z)).Magnitude
+		if reachedCoin or horizDistToCoin <= 2.5 then
+			PulseFeetTouchWithCoin(char, hrp, targetCoin)
+		end
+	else
+		local desiredFeetY = baseCoinPos.Y
+		local goalPos = Vector3.new(baseCoinPos.X, desiredFeetY + hrpToFeetOffset, baseCoinPos.Z)
+		local toGoal = goalPos - currentPos
+		local distance = toGoal.Magnitude
+
+		if distance <= 0.35 or distance <= stepDist then
+			nextPos = Vector3.new(baseCoinPos.X, desiredFeetY + hrpToFeetOffset, baseCoinPos.Z)
+			reachedCoin = true
+		else
+			nextPos = currentPos + (toGoal.Unit * stepDist)
+		end
+
+		hrp.CFrame = BuildCoinFacingCFrame(nextPos, baseCoinPos)
+		ZeroCharacterMomentum(char, hrp)
+
+		local currentFeetY = GetFeetCenterAndOffsetFromHRP(char, hrp)
+		if reachedCoin or math.abs(currentFeetY - desiredFeetY) <= 0.6 then
+			PulseFeetTouchWithCoin(char, hrp, targetCoin)
 		end
 	end
 
-	ZeroCharacterMomentum(char, hrp)
-
 	if reachedCoin then
 		ClearLockedCoin()
-		RestoreCoinFlightBodyCollision(char)
 	end
 end
 
