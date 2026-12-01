@@ -127,12 +127,13 @@ local State = {
 	BaseSpeed = 16,
 	MinSpeed = 1,
 	MaxSpeed = 60,
+	MinWalkSpeed = 1,
+	MaxWalkSpeed = 4000,
+	DefaultJumpPower = 50,
+	MinJumpPower = 1,
+	MaxJumpPower = 7000,
 	MinFarmSpeed = 1,
 	MaxFarmSpeed = 45,
-	UndergroundYOffset = -2.2,
-	DefaultJumpPower = 50,
-	DefaultJumpHeight = 7.2,
-	SavedJumpState = nil,
 	DragThresholdPx = 8,
 	TransparencyValue = 0,
 	DraggingSlider = false,
@@ -160,6 +161,20 @@ local State = {
 	DragStart = nil,
 	StartPosition = nil,
 	DragInput = nil,
+	PlayerMods = {
+		WalkSpeedEnabled = false,
+		WalkSpeedValue = 16,
+		JumpPowerEnabled = false,
+		JumpPowerValue = 50,
+		NoClipEnabled = false,
+		InfiniteJumpEnabled = false
+	},
+	SavedWalkSpeed = nil,
+	SavedJumpPower = nil,
+	SavedUseJumpPower = nil,
+	SavedJumpHeight = nil,
+	WallNoClipActive = false,
+	WallNoClipParts = {},
 	ESP = {
 		Sheriff = false,
 		Murderer = false,
@@ -231,6 +246,8 @@ local UI = {
 	Content = nil,
 	Pages = {},
 	Layouts = {},
+	WalkSpeedSliderFill = nil,
+	JumpPowerSliderFill = nil,
 	FarmSpeedSliderFill = nil,
 	TrollSliderFill = nil,
 	EvilTrollSliderFill = nil,
@@ -262,6 +279,12 @@ local function DelayTracked(delaySeconds, fn)
 	return TrackThread(task.delay(delaySeconds, fn))
 end
 
+local function GetAdjustedFarmSpeed()
+	local sliderValue = math.clamp(State.Farming.FarmSpeed or State.BaseSpeed, State.MinFarmSpeed, State.MaxFarmSpeed)
+	local deltaFromBase = sliderValue - State.BaseSpeed
+	return math.max(1, State.BaseSpeed + deltaFromBase)
+end
+
 local function FindGunDrop()
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj.Name == "GunDrop" and obj:IsA("BasePart") and obj.Parent then
@@ -271,40 +294,19 @@ local function FindGunDrop()
 	return nil
 end
 
-local function CaptureJumpState(hum)
-	if not hum or State.SavedJumpState then return end
-	State.SavedJumpState = {
-		UseJumpPower = hum.UseJumpPower,
-		JumpPower = hum.JumpPower > 0 and hum.JumpPower or State.DefaultJumpPower,
-		JumpHeight = hum.JumpHeight > 0 and hum.JumpHeight or State.DefaultJumpHeight
-	}
-end
-
-local function RestoreJumpState(hum)
-	if not hum then return end
-	local state = State.SavedJumpState
-	State.SavedJumpState = nil
-
-	if state then
-		pcall(function()
-			hum.UseJumpPower = state.UseJumpPower
-			hum.JumpPower = state.JumpPower
-			hum.JumpHeight = state.JumpHeight
-		end)
-	else
-		pcall(function()
-			hum.JumpPower = State.DefaultJumpPower
-			hum.JumpHeight = State.DefaultJumpHeight
-		end)
+local function RestoreCharacterAnimations(char, hum)
+	if char then
+		local animateScript = char:FindFirstChild("Animate")
+		if animateScript and animateScript:IsA("LocalScript") then
+			animateScript.Disabled = false
+		end
 	end
-
-	local touchGui = PlayerGui:FindFirstChild("TouchGui")
-	if touchGui and touchGui:IsA("ScreenGui") then
-		touchGui.Enabled = true
-		local touchControlFrame = touchGui:FindFirstChild("TouchControlFrame")
-		local jumpButton = touchControlFrame and touchControlFrame:FindFirstChild("JumpButton")
-		if jumpButton and jumpButton:IsA("GuiButton") and not jumpButton.Visible then
-			jumpButton.Visible = true
+	if hum then
+		local animator = hum:FindFirstChildOfClass("Animator")
+		if animator and hum.WalkSpeed > 0 then
+			pcall(function()
+				hum:ChangeState(Enum.HumanoidStateType.Running)
+			end)
 		end
 	end
 end
@@ -354,6 +356,18 @@ local function ResetForNewMap()
 	table.clear(UI.HeroPlayers)
 	table.clear(UI.TrackedDrops)
 	ClearAllESP()
+	if Fn.UpdateESP then
+		Fn.UpdateESP()
+	end
+end
+
+local function EndRoundToLobby()
+	table.clear(UI.RoundRolesCache)
+	table.clear(UI.HeroPlayers)
+	table.clear(UI.TrackedDrops)
+	if Fn.UpdateESP then
+		Fn.UpdateESP()
+	end
 end
 
 local function New(class, properties, parent)
@@ -433,6 +447,122 @@ local function MakeDraggableActionButton(button, onShortClick)
 	end)
 end
 
+local function RestoreWallNoClip()
+	State.WallNoClipActive = false
+	for part, wasCollidable in pairs(State.WallNoClipParts) do
+		if part and part.Parent then
+			part.CanCollide = wasCollidable
+		end
+	end
+	table.clear(State.WallNoClipParts)
+end
+
+local function RestorePlayerStats()
+	local char = Player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if State.SavedWalkSpeed ~= nil then
+			hum.WalkSpeed = State.SavedWalkSpeed
+		end
+		if State.SavedUseJumpPower ~= nil then
+			hum.UseJumpPower = State.SavedUseJumpPower
+		end
+		if State.SavedJumpPower ~= nil then
+			hum.JumpPower = State.SavedJumpPower
+		end
+		if State.SavedJumpHeight ~= nil then
+			hum.JumpHeight = State.SavedJumpHeight
+		end
+	end
+	State.SavedWalkSpeed = nil
+	State.SavedJumpPower = nil
+	State.SavedUseJumpPower = nil
+	State.SavedJumpHeight = nil
+end
+
+local function UpdatePlayerModifications()
+	if not State.Alive then return end
+
+	local char = Player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+	if hum then
+		if State.PlayerMods.WalkSpeedEnabled then
+			if State.SavedWalkSpeed == nil then
+				State.SavedWalkSpeed = hum.WalkSpeed
+			end
+			hum.WalkSpeed = math.clamp(State.PlayerMods.WalkSpeedValue, State.MinWalkSpeed, State.MaxWalkSpeed)
+		elseif State.SavedWalkSpeed ~= nil then
+			hum.WalkSpeed = State.SavedWalkSpeed
+			State.SavedWalkSpeed = nil
+		end
+
+		if State.PlayerMods.JumpPowerEnabled then
+			if State.SavedUseJumpPower == nil then
+				State.SavedUseJumpPower = hum.UseJumpPower
+			end
+			if State.SavedJumpPower == nil then
+				State.SavedJumpPower = hum.JumpPower
+			end
+			if State.SavedJumpHeight == nil then
+				State.SavedJumpHeight = hum.JumpHeight
+			end
+			hum.UseJumpPower = true
+			hum.JumpPower = math.clamp(State.PlayerMods.JumpPowerValue, State.MinJumpPower, State.MaxJumpPower)
+		else
+			if State.SavedUseJumpPower ~= nil then
+				hum.UseJumpPower = State.SavedUseJumpPower
+				State.SavedUseJumpPower = nil
+			end
+			if State.SavedJumpPower ~= nil then
+				hum.JumpPower = State.SavedJumpPower
+				State.SavedJumpPower = nil
+			end
+			if State.SavedJumpHeight ~= nil then
+				hum.JumpHeight = State.SavedJumpHeight
+				State.SavedJumpHeight = nil
+			end
+		end
+	end
+
+	if State.PlayerMods.NoClipEnabled and char and hrp and hum and hum.Health > 0 then
+		State.WallNoClipActive = true
+		local footY = hrp.Position.Y - (hrp.Size.Y * 0.5) - 2.2
+		local params = OverlapParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = {char}
+
+		local nearbyParts = Workspace:GetPartBoundsInRadius(hrp.Position, 7, params)
+		local activeSet = {}
+
+		for _, part in ipairs(nearbyParts) do
+			if part:IsA("BasePart") and part.CanCollide then
+				local partTopY = part.Position.Y + (part.Size.Y * 0.5)
+				local isFloorUnderFeet = partTopY <= (footY + 0.35)
+				if not isFloorUnderFeet then
+					if State.WallNoClipParts[part] == nil then
+						State.WallNoClipParts[part] = part.CanCollide
+					end
+					part.CanCollide = false
+					activeSet[part] = true
+				end
+			end
+		end
+
+		for part, wasCollidable in pairs(State.WallNoClipParts) do
+			if not activeSet[part] then
+				if part and part.Parent then
+					part.CanCollide = wasCollidable
+				end
+				State.WallNoClipParts[part] = nil
+			end
+		end
+	elseif State.WallNoClipActive then
+		RestoreWallNoClip()
+	end
+end
+
 local function Cleanup()
 	if not State.Alive then return end
 	State.Alive = false
@@ -442,7 +572,13 @@ local function Cleanup()
 	State.Farming.KillAllWhenFullBag = false
 	State.MurdererCombat.KillAllButtonEnabled = false
 	State.MurdererCombat.KillAllTriggered = false
-	State.SavedJumpState = nil
+	State.PlayerMods.WalkSpeedEnabled = false
+	State.PlayerMods.JumpPowerEnabled = false
+	State.PlayerMods.NoClipEnabled = false
+	State.PlayerMods.InfiniteJumpEnabled = false
+
+	RestoreWallNoClip()
+	RestorePlayerStats()
 
 	if Fn.StopTargetedFling then
 		Fn.StopTargetedFling()
@@ -622,7 +758,7 @@ local function BuildUI()
 		Position = UDim2.new(0.8, -math.floor(killAllBtnW / 2), 0.5, -math.floor(killAllBtnH / 2)),
 		BackgroundColor3 = Color3.fromRGB(0, 0, 0),
 		BackgroundTransparency = 0,
-		Text = "Kill all",
+		Text = "Kill All",
 		TextColor3 = Color3.fromRGB(255, 255, 255),
 		TextSize = 18,
 		Font = Enum.Font.GothamBold,
@@ -710,7 +846,7 @@ local function BuildUI()
 		BackgroundTransparency = 0,
 		BorderSizePixel = 0,
 		ScrollBarThickness = 3,
-		CanvasSize = UDim2.new(0, 0, 0, 322)
+		CanvasSize = UDim2.new(0, 0, 0, 370)
 	}, UI.Body)
 
 	local function SidebarButton(text, yPos)
@@ -735,6 +871,7 @@ local function BuildUI()
 	UI.Tabs.Murderer = SidebarButton("Murderer", 160)
 	UI.Tabs.Troll = SidebarButton("Troll", 208)
 	UI.Tabs.Fling = SidebarButton("Fling", 256)
+	UI.Tabs.Player = SidebarButton("Player", 304)
 
 	UI.Content = New("Frame", {
 		Position = UDim2.fromOffset(130, 0),
@@ -763,6 +900,7 @@ local function BuildUI()
 	UI.Pages.Murderer = Page("MurdererPage")
 	UI.Pages.Troll = Page("TrollPage")
 	UI.Pages.Fling = Page("FlingPage")
+	UI.Pages.Player = Page("PlayerPage")
 	UI.Pages.Settings = Page("Settings")
 	UI.Pages.Farming.Visible = true
 
@@ -783,6 +921,7 @@ local function BuildUI()
 	UI.Layouts.Murderer = AddLayout(UI.Pages.Murderer)
 	UI.Layouts.Troll = AddLayout(UI.Pages.Troll)
 	UI.Layouts.Fling = AddLayout(UI.Pages.Fling)
+	UI.Layouts.Player = AddLayout(UI.Pages.Player)
 	UI.Layouts.Settings = AddLayout(UI.Pages.Settings)
 
 	local function Label(parent, text)
@@ -967,6 +1106,9 @@ local function BuildUI()
 
 	Toggle(UI.Pages.Farming, "Underground Coin Farm", function(state)
 		State.Farming.UndergroundMode = state
+		if not state and Player.Character then
+			RestoreCharacterAnimations(Player.Character, Player.Character:FindFirstChildOfClass("Humanoid"))
+		end
 	end)
 	Toggle(UI.Pages.Farming, "Fling Murderer (When Full Bag)", function(state)
 		State.Farming.FlingMurdererWhenFullBag = state
@@ -999,11 +1141,11 @@ local function BuildUI()
 			UI.Crosshair.Visible = false
 		end
 	end)
-	Toggle(UI.Pages.Sheriff, "Shoot Murderer button", function(state) State.ShootButton.Enabled = state; UI.ShootButton.Visible = state end)
+	Toggle(UI.Pages.Sheriff, "Shoot Murderer Button", function(state) State.ShootButton.Enabled = state; UI.ShootButton.Visible = state end)
 	Toggle(UI.Pages.Sheriff, "Auto Grab Gun", function(state) State.AutoGrab.Enabled = state end)
 
 	Label(UI.Pages.Murderer, "MURDERER COMBAT")
-	Toggle(UI.Pages.Murderer, "Kill all button", function(state)
+	Toggle(UI.Pages.Murderer, "Kill All Button", function(state)
 		State.MurdererCombat.KillAllButtonEnabled = state
 		UI.KillAllActionButton.Visible = state
 		if not state and Fn.StopManualKillAll then
@@ -1257,6 +1399,186 @@ local function BuildUI()
 		if Fn.StartTargetedFling then Fn.StartTargetedFling("Murderer") end
 	end)
 
+	Label(UI.Pages.Player, "PLAYER MOVEMENT")
+	Toggle(UI.Pages.Player, "WalkSpeed", function(state)
+		State.PlayerMods.WalkSpeedEnabled = state
+		UpdatePlayerModifications()
+	end)
+
+	do
+		local sliderLabel = Label(UI.Pages.Player, "WalkSpeed: " .. State.PlayerMods.WalkSpeedValue)
+
+		local sliderFrame = New("Frame", {
+			Size = UDim2.new(1, -6, 0, 10),
+			BackgroundColor3 = Color3.fromRGB(55, 55, 60),
+			BackgroundTransparency = 0,
+			BorderSizePixel = 0,
+			ClipsDescendants = false
+		}, UI.Pages.Player)
+		Corner(sliderFrame, 10)
+
+		local initPercent = (State.PlayerMods.WalkSpeedValue - State.MinWalkSpeed) / (State.MaxWalkSpeed - State.MinWalkSpeed)
+
+		UI.WalkSpeedSliderFill = New("Frame", {
+			Size = UDim2.new(initPercent, 0, 1, 0),
+			BackgroundColor3 = State.Accent,
+			BackgroundTransparency = 0,
+			BorderSizePixel = 0,
+			ZIndex = 2
+		}, sliderFrame)
+		Corner(UI.WalkSpeedSliderFill, 10)
+
+		local knobFrame = New("Frame", {
+			Size = UDim2.fromOffset(20, 20),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(initPercent, 0, 0.5, 0),
+			BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+			BackgroundTransparency = 0,
+			BorderSizePixel = 0,
+			ZIndex = 4
+		}, sliderFrame)
+		Corner(knobFrame, 50)
+
+		local hitButton = New("TextButton", {
+			Size = UDim2.new(1, 0, 0, 34),
+			Position = UDim2.new(0, 0, 0.5, -17),
+			BackgroundTransparency = 1,
+			Text = "",
+			Active = true,
+			ZIndex = 5
+		}, sliderFrame)
+
+		local dragging = false
+
+		local function UpdateWalkSpeedSlider(x)
+			local width = sliderFrame.AbsoluteSize.X
+			if width <= 0 then return end
+			local percent = math.clamp((x - sliderFrame.AbsolutePosition.X) / width, 0, 1)
+			local val = math.clamp(math.floor(State.MinWalkSpeed + (percent * (State.MaxWalkSpeed - State.MinWalkSpeed))), State.MinWalkSpeed, State.MaxWalkSpeed)
+
+			TweenService:Create(UI.WalkSpeedSliderFill, TweenInfo.new(0.08), {Size = UDim2.new(percent, 0, 1, 0)}):Play()
+			TweenService:Create(knobFrame, TweenInfo.new(0.08), {Position = UDim2.new(percent, 0, 0.5, 0)}):Play()
+			sliderLabel.Text = "WalkSpeed: " .. val
+			State.PlayerMods.WalkSpeedValue = val
+			UpdatePlayerModifications()
+		end
+
+		Connect(hitButton.InputBegan, function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				UpdateWalkSpeedSlider(input.Position.X)
+			end
+		end)
+
+		Connect(UIS.InputChanged, function(input)
+			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				UpdateWalkSpeedSlider(input.Position.X)
+			end
+		end)
+
+		Connect(UIS.InputEnded, function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = false
+			end
+		end)
+	end
+
+	Toggle(UI.Pages.Player, "JumpPower", function(state)
+		State.PlayerMods.JumpPowerEnabled = state
+		UpdatePlayerModifications()
+	end)
+
+	do
+		local sliderLabel = Label(UI.Pages.Player, "JumpPower: " .. State.PlayerMods.JumpPowerValue)
+
+		local sliderFrame = New("Frame", {
+			Size = UDim2.new(1, -6, 0, 10),
+			BackgroundColor3 = Color3.fromRGB(55, 55, 60),
+			BackgroundTransparency = 0,
+			BorderSizePixel = 0,
+			ClipsDescendants = false
+		}, UI.Pages.Player)
+		Corner(sliderFrame, 10)
+
+		local initPercent = (State.PlayerMods.JumpPowerValue - State.MinJumpPower) / (State.MaxJumpPower - State.MinJumpPower)
+
+		UI.JumpPowerSliderFill = New("Frame", {
+			Size = UDim2.new(initPercent, 0, 1, 0),
+			BackgroundColor3 = State.Accent,
+			BackgroundTransparency = 0,
+			BorderSizePixel = 0,
+			ZIndex = 2
+		}, sliderFrame)
+		Corner(UI.JumpPowerSliderFill, 10)
+
+		local knobFrame = New("Frame", {
+			Size = UDim2.fromOffset(20, 20),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(initPercent, 0, 0.5, 0),
+			BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+			BackgroundTransparency = 0,
+			BorderSizePixel = 0,
+			ZIndex = 4
+		}, sliderFrame)
+		Corner(knobFrame, 50)
+
+		local hitButton = New("TextButton", {
+			Size = UDim2.new(1, 0, 0, 34),
+			Position = UDim2.new(0, 0, 0.5, -17),
+			BackgroundTransparency = 1,
+			Text = "",
+			Active = true,
+			ZIndex = 5
+		}, sliderFrame)
+
+		local dragging = false
+
+		local function UpdateJumpPowerSlider(x)
+			local width = sliderFrame.AbsoluteSize.X
+			if width <= 0 then return end
+			local percent = math.clamp((x - sliderFrame.AbsolutePosition.X) / width, 0, 1)
+			local val = math.clamp(math.floor(State.MinJumpPower + (percent * (State.MaxJumpPower - State.MinJumpPower))), State.MinJumpPower, State.MaxJumpPower)
+
+			TweenService:Create(UI.JumpPowerSliderFill, TweenInfo.new(0.08), {Size = UDim2.new(percent, 0, 1, 0)}):Play()
+			TweenService:Create(knobFrame, TweenInfo.new(0.08), {Position = UDim2.new(percent, 0, 0.5, 0)}):Play()
+			sliderLabel.Text = "JumpPower: " .. val
+			State.PlayerMods.JumpPowerValue = val
+			UpdatePlayerModifications()
+		end
+
+		Connect(hitButton.InputBegan, function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				UpdateJumpPowerSlider(input.Position.X)
+			end
+		end)
+
+		Connect(UIS.InputChanged, function(input)
+			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				UpdateJumpPowerSlider(input.Position.X)
+			end
+		end)
+
+		Connect(UIS.InputEnded, function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = false
+			end
+		end)
+	end
+
+	Toggle(UI.Pages.Player, "NoClip", function(state)
+		State.PlayerMods.NoClipEnabled = state
+		if not state then
+			RestoreWallNoClip()
+		else
+			UpdatePlayerModifications()
+		end
+	end)
+
+	Toggle(UI.Pages.Player, "Infinite Jump", function(state)
+		State.PlayerMods.InfiniteJumpEnabled = state
+	end)
+
 	Label(UI.Pages.Settings, "GENERAL SETTINGS")
 	UI.TransparencyLabel = Label(UI.Pages.Settings, "Window Transparency: 0%")
 
@@ -1427,6 +1749,12 @@ local function BuildUI()
 			local background = State.ThemeColors[colorName]
 			ApplyNormalTheme(background)
 
+			if UI.WalkSpeedSliderFill then
+				UI.WalkSpeedSliderFill.BackgroundColor3 = State.Accent
+			end
+			if UI.JumpPowerSliderFill then
+				UI.JumpPowerSliderFill.BackgroundColor3 = State.Accent
+			end
 			if UI.FarmSpeedSliderFill then
 				UI.FarmSpeedSliderFill.BackgroundColor3 = State.Accent
 			end
@@ -1445,6 +1773,7 @@ local function BuildUI()
 	Connect(UI.Tabs.Murderer.Activated, function() ShowPage("Murderer") end)
 	Connect(UI.Tabs.Troll.Activated, function() ShowPage("Troll") end)
 	Connect(UI.Tabs.Fling.Activated, function() ShowPage("Fling") end)
+	Connect(UI.Tabs.Player.Activated, function() ShowPage("Player") end)
 
 	Connect(UI.SettingsButton.Activated, function()
 		State.SettingsOpen = not State.SettingsOpen
@@ -1503,6 +1832,15 @@ local function BuildUI()
 end
 
 BuildUI()
+
+Connect(UIS.JumpRequest, function()
+	if not State.Alive or not State.PlayerMods.InfiniteJumpEnabled then return end
+	local char = Player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health > 0 then
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+end)
 
 local function PlayerHasKnife(p)
 	if p.Character then
@@ -1565,6 +1903,38 @@ local function FindGunTool()
 	end
 
 	return nil, false
+end
+
+local function WaitUntilGunEquipped(char, hum, gunTool, timeoutSec)
+	if not char or not hum or not gunTool then
+		return gunTool, false
+	end
+
+	if gunTool.Parent == char then
+		return gunTool, true
+	end
+
+	State.LastEquipTick = tick()
+	hum:EquipTool(gunTool)
+
+	if gunTool.Parent == char then
+		return gunTool, true
+	end
+
+	local deadline = os.clock() + (timeoutSec or 0.25)
+	while State.Alive and gunTool.Parent ~= char and os.clock() < deadline do
+		if hum.Health <= 0 or not gunTool.Parent then
+			break
+		end
+		RunService.Heartbeat:Wait()
+	end
+
+	if gunTool.Parent == char then
+		return gunTool, true
+	end
+
+	local currentGun, isEquipped = FindGunTool()
+	return currentGun, isEquipped
 end
 
 local function HasGun(p)
@@ -1643,10 +2013,20 @@ local function SyncHeroStates()
 end
 
 local function GetPlayerRole(p)
+	if next(UI.RoundRolesCache) == nil then
+		return "Innocent"
+	end
+
+	local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health <= 0 then
+		UI.HeroPlayers[p] = nil
+		return "Innocent"
+	end
+
 	local entry = UI.RoundRolesCache[p.Name]
 	if entry and entry.Dead then
 		UI.HeroPlayers[p] = nil
-		return nil
+		return "Innocent"
 	end
 
 	if entry and entry.Role then
@@ -1664,7 +2044,7 @@ local function GetPlayerRole(p)
 		end
 	end
 
-	return nil
+	return "Innocent"
 end
 
 local function IsPlayerAliveInRound()
@@ -1696,9 +2076,9 @@ end
 
 local function GetMurdererAimPart(char)
 	if not char then return nil end
-	return char:FindFirstChild("UpperTorso")
+	return char:FindFirstChild("HumanoidRootPart")
+		or char:FindFirstChild("UpperTorso")
 		or char:FindFirstChild("Torso")
-		or char:FindFirstChild("HumanoidRootPart")
 		or char:FindFirstChild("Head")
 end
 
@@ -1756,12 +2136,8 @@ local function FindSheriffOrHeroTarget()
 	return nil, nil
 end
 
-local function ComputePredictedTargetPosition(targetPart, originPos)
-	local basePos = targetPart.Position
-	local vel = targetPart.AssemblyLinearVelocity or Vector3.zero
-	local dist = (basePos - originPos).Magnitude
-	local leadTime = math.clamp(dist / 160, 0, 0.16)
-	return basePos + (vel * leadTime)
+local function ComputePredictedTargetPosition(targetPart, _)
+	return targetPart.Position
 end
 
 local function FindMurdererFlingTarget()
@@ -1880,7 +2256,6 @@ end
 
 local function ApplyStaticModelState(char, hum)
 	if not char or not hum then return end
-	CaptureJumpState(hum)
 
 	if not State.StaticModelActive then
 		State.StaticModelActive = true
@@ -1901,9 +2276,6 @@ local function ApplyStaticModelState(char, hum)
 
 	hum.PlatformStand = true
 	hum.AutoRotate = false
-	hum.WalkSpeed = 0
-	hum.JumpPower = 0
-	hum.JumpHeight = 0
 
 	local animator = hum:FindFirstChildOfClass("Animator")
 	if animator then
@@ -1928,16 +2300,15 @@ Fn.RestoreStaticModelState = function()
 		end
 
 		local animateScript = char:FindFirstChild("Animate")
-		if animateScript and animateScript:IsA("LocalScript") and State.SavedAnimateDisabled ~= nil then
-			animateScript.Disabled = State.SavedAnimateDisabled
+		if animateScript and animateScript:IsA("LocalScript") then
+			animateScript.Disabled = (State.SavedAnimateDisabled == true) and true or false
 		end
 
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		if hum then
 			hum.PlatformStand = false
 			hum.AutoRotate = true
-			hum.WalkSpeed = State.BaseSpeed
-			RestoreJumpState(hum)
+			RestoreCharacterAnimations(char, hum)
 		end
 	end
 
@@ -2030,11 +2401,24 @@ local function ClearLockedCoin()
 	State.LockedCoinVisual = nil
 end
 
-local function StopCoinAnimations(hum)
-	if not hum then return end
-	local animator = hum:FindFirstChildOfClass("Animator")
-	if animator then
-		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+local function DisableAndStopCoinAnimations(char, hum)
+	if char then
+		local animateScript = char:FindFirstChild("Animate")
+		if animateScript and animateScript:IsA("LocalScript") then
+			if State.CoinFlightAnimateState == nil then
+				State.CoinFlightAnimateState = animateScript.Disabled
+			end
+			animateScript.Disabled = true
+		end
+	end
+	if hum then
+		local animator = hum:FindFirstChildOfClass("Animator")
+		if animator then
+			for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+				track:Stop(0)
+			end
+		end
+		for _, track in ipairs(hum:GetPlayingAnimationTracks()) do
 			track:Stop(0)
 		end
 	end
@@ -2086,7 +2470,7 @@ local function ApplyCoinFlightBodyNoClip(char)
 end
 
 local function RestoreCoinFlightBodyCollision(char)
-	if not State.CoinFlightNoClipActive then return end
+	if not State.CoinFlightNoClipActive and State.CoinFlightAnimateState == nil then return end
 	State.CoinFlightNoClipActive = false
 
 	if char then
@@ -2105,8 +2489,8 @@ local function RestoreCoinFlightBodyCollision(char)
 		end
 
 		local animateScript = char:FindFirstChild("Animate")
-		if animateScript and animateScript:IsA("LocalScript") and State.CoinFlightAnimateState ~= nil then
-			animateScript.Disabled = State.CoinFlightAnimateState
+		if animateScript and animateScript:IsA("LocalScript") then
+			animateScript.Disabled = (State.CoinFlightAnimateState == true) and true or false
 		end
 	end
 
@@ -2117,7 +2501,6 @@ end
 
 local function LockCharacterPhysicsForFlight(char, hrp, hum)
 	if hum then
-		CaptureJumpState(hum)
 		hum.AutoRotate = false
 		hum.PlatformStand = false
 		hum.Sit = false
@@ -2127,8 +2510,8 @@ local function LockCharacterPhysicsForFlight(char, hrp, hum)
 			hum:SetStateEnabled(Enum.HumanoidStateType.GettingUp, false)
 			hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
 		end)
-		StopCoinAnimations(hum)
 	end
+	DisableAndStopCoinAnimations(char, hum)
 	ZeroCharacterMomentum(char, hrp)
 end
 
@@ -2137,8 +2520,6 @@ local function RestoreCharacterPhysicsAfterFlight(char, hum)
 	if hum then
 		hum.AutoRotate = true
 		hum.PlatformStand = false
-		hum.WalkSpeed = State.BaseSpeed
-		RestoreJumpState(hum)
 		pcall(function()
 			hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
 			hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
@@ -2148,6 +2529,9 @@ local function RestoreCharacterPhysicsAfterFlight(char, hum)
 				hum:ChangeState(Enum.HumanoidStateType.Running)
 			end
 		end)
+		RestoreCharacterAnimations(char, hum)
+	elseif char then
+		RestoreCharacterAnimations(char, nil)
 	end
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	ZeroCharacterMomentum(char, hrp)
@@ -2161,11 +2545,10 @@ local function PrepareCharacterForDownwardFling(char, hrp, hum)
 		end
 	end
 	if hum then
-		CaptureJumpState(hum)
 		hum.AutoRotate = false
 		hum.PlatformStand = false
 		hum.Sit = false
-		StopCoinAnimations(hum)
+		DisableAndStopCoinAnimations(char, hum)
 	end
 	if hrp and hrp:IsA("BasePart") then
 		hrp.AssemblyLinearVelocity = Vector3.zero
@@ -2227,6 +2610,8 @@ Fn.StopTargetedFling = function()
 	end
 	if char and hum then
 		RestoreCharacterPhysicsAfterFlight(char, hum)
+	elseif char then
+		RestoreCharacterAnimations(char, nil)
 	end
 end
 
@@ -2777,55 +3162,12 @@ local function GetSortedCoinVisuals(fromPos)
 	return entries
 end
 
-local function BuildCoinFacingCFrame(position, coinPos)
+local function BuildExactCoinCFrame(position, coinPos)
 	local flatLook = Vector3.new(coinPos.X - position.X, 0, coinPos.Z - position.Z)
 	if flatLook.Magnitude > 0.001 then
 		return CFrame.lookAt(position, position + flatLook.Unit)
 	end
 	return CFrame.new(position)
-end
-
-local function BuildUndergroundFaceUpCrawlCFrame(position, coinPos)
-	local flatLook = Vector3.new(coinPos.X - position.X, 0, coinPos.Z - position.Z)
-	local moveDir = flatLook.Magnitude > 0.001 and flatLook.Unit or Vector3.new(0, 0, -1)
-	local faceUp = Vector3.new(0, 1, 0)
-	local right = moveDir:Cross(faceUp)
-	if right.Magnitude < 0.001 then
-		right = Vector3.new(1, 0, 0)
-	else
-		right = right.Unit
-	end
-	local crawlForward = faceUp:Cross(right).Unit
-	return CFrame.fromMatrix(position, right, faceUp, -crawlForward)
-end
-
-local function GetFeetCenterAndOffsetFromHRP(char, hrp)
-	local legPartNames = {
-		"LeftFoot", "RightFoot",
-		"LeftLowerLeg", "RightLowerLeg",
-		"Left Leg", "Right Leg"
-	}
-
-	local sumY = 0
-	local count = 0
-
-	if char then
-		for _, partName in ipairs(legPartNames) do
-			local limb = char:FindFirstChild(partName)
-			if limb and limb:IsA("BasePart") then
-				sumY = sumY + limb.Position.Y
-				count = count + 1
-			end
-		end
-	end
-
-	if count > 0 and hrp and hrp:IsA("BasePart") then
-		local avgFeetY = sumY / count
-		return avgFeetY, hrp.Position.Y - avgFeetY
-	end
-
-	local fallbackOffset = 2.8
-	return (hrp and hrp.Position.Y or 0) - fallbackOffset, fallbackOffset
 end
 
 local function PulseFeetTouchWithCoin(char, hrp, coinVisual)
@@ -2853,6 +3195,17 @@ local function PulseFeetTouchWithCoin(char, hrp, coinVisual)
 			firetouchinterest(hrp, coinVisual, 1)
 		end
 	end)
+end
+
+local function PickNextCoinVisual(fromPos)
+	local sortedCoins = GetSortedCoinVisuals(fromPos)
+	for _, entry in ipairs(sortedCoins) do
+		if IsValidCoinVisual(entry.Part) and entry.Part ~= State.LockedCoinVisual then
+			return entry.Part
+		end
+	end
+	local fallback = sortedCoins[1]
+	return fallback and fallback.Part or nil
 end
 
 local function UpdateCoinAutoFarm(dt)
@@ -2901,10 +3254,12 @@ local function UpdateCoinAutoFarm(dt)
 	State.FlingPhase = 0
 	State.KillAllAnchorCFrame = nil
 
-	local _, hrpToFeetOffset = GetFeetCenterAndOffsetFromHRP(char, hrp)
-	local sortedCoins = GetSortedCoinVisuals(hrp.Position)
-	local targetEntry = sortedCoins[1]
-	local targetCoin = targetEntry and targetEntry.Part or nil
+	local currentPos = hrp.Position
+	local targetCoin = State.LockedCoinVisual
+	if not IsValidCoinVisual(targetCoin) then
+		targetCoin = PickNextCoinVisual(currentPos)
+		State.LockedCoinVisual = targetCoin
+	end
 
 	if not IsValidCoinVisual(targetCoin) then
 		ClearLockedCoin()
@@ -2912,66 +3267,38 @@ local function UpdateCoinAutoFarm(dt)
 		return
 	end
 
-	State.LockedCoinVisual = targetCoin
-
 	ApplyCoinFlightBodyNoClip(char)
 	LockCharacterPhysicsForFlight(char, hrp, hum)
+	DisableAndStopCoinAnimations(char, hum)
 
 	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
-	local currentPos = hrp.Position
-	local baseCoinPos = targetCoin.Position
-
-	local flightSpeed = State.Farming.FarmSpeed or State.BaseSpeed
-	hum.WalkSpeed = flightSpeed
+	local coinPos = targetCoin.Position
+	local flightSpeed = GetAdjustedFarmSpeed()
 	local stepDist = flightSpeed * stepDt
 
+	local toCoin = coinPos - currentPos
+	local distance = toCoin.Magnitude
 	local reachedCoin = false
 	local nextPos
 
-	if State.Farming.UndergroundMode then
-		local crawlY = baseCoinPos.Y + State.UndergroundYOffset
-		local goalPos = Vector3.new(baseCoinPos.X, crawlY, baseCoinPos.Z)
-		local toGoal = goalPos - currentPos
-		local distance = toGoal.Magnitude
-
-		if distance <= 0.45 or distance <= stepDist then
-			nextPos = goalPos
-			reachedCoin = true
-		else
-			nextPos = currentPos + (toGoal.Unit * stepDist)
-		end
-
-		hrp.CFrame = BuildUndergroundFaceUpCrawlCFrame(nextPos, baseCoinPos)
-		ZeroCharacterMomentum(char, hrp)
-
-		local horizDistToCoin = (Vector3.new(baseCoinPos.X, 0, baseCoinPos.Z) - Vector3.new(nextPos.X, 0, nextPos.Z)).Magnitude
-		if reachedCoin or horizDistToCoin <= 2.5 then
-			PulseFeetTouchWithCoin(char, hrp, targetCoin)
-		end
+	if distance <= 1.25 or distance <= stepDist then
+		nextPos = coinPos
+		reachedCoin = true
 	else
-		local desiredFeetY = baseCoinPos.Y
-		local goalPos = Vector3.new(baseCoinPos.X, desiredFeetY + hrpToFeetOffset, baseCoinPos.Z)
-		local toGoal = goalPos - currentPos
-		local distance = toGoal.Magnitude
-
-		if distance <= 0.35 or distance <= stepDist then
-			nextPos = Vector3.new(baseCoinPos.X, desiredFeetY + hrpToFeetOffset, baseCoinPos.Z)
-			reachedCoin = true
-		else
-			nextPos = currentPos + (toGoal.Unit * stepDist)
-		end
-
-		hrp.CFrame = BuildCoinFacingCFrame(nextPos, baseCoinPos)
-		ZeroCharacterMomentum(char, hrp)
-
-		local currentFeetY = GetFeetCenterAndOffsetFromHRP(char, hrp)
-		if reachedCoin or math.abs(currentFeetY - desiredFeetY) <= 0.6 then
-			PulseFeetTouchWithCoin(char, hrp, targetCoin)
-		end
+		nextPos = currentPos + (toCoin.Unit * stepDist)
 	end
 
-	if reachedCoin then
-		ClearLockedCoin()
+	hrp.CFrame = BuildExactCoinCFrame(nextPos, coinPos)
+	ZeroCharacterMomentum(char, hrp)
+	DisableAndStopCoinAnimations(char, hum)
+
+	if reachedCoin or (coinPos - nextPos).Magnitude <= 1.5 then
+		PulseFeetTouchWithCoin(char, hrp, targetCoin)
+		State.LockedCoinVisual = nil
+		local nextCoin = PickNextCoinVisual(nextPos)
+		if nextCoin then
+			State.LockedCoinVisual = nextCoin
+		end
 	end
 end
 
@@ -2980,21 +3307,28 @@ do
 	local gameplayFolder = remotesFolder and remotesFolder:FindFirstChild("Gameplay")
 
 	local function IngestRolesTable(data, replaceAll)
-		if type(data) ~= "table" then return end
+		if type(data) ~= "table" then
+			if replaceAll then
+				EndRoundToLobby()
+			end
+			return
+		end
 
 		if replaceAll then
 			table.clear(UI.RoundRolesCache)
 			table.clear(UI.HeroPlayers)
 		end
 
+		local anyRoleAdded = false
 		for playerName, info in pairs(data) do
-			if type(info) == "table" and info.Role then
-				local roleStr = tostring(info.Role)
+			if type(info) == "table" and info.Role and tostring(info.Role) ~= "" then
 				local isDead = info.Dead == true
+				local roleStr = isDead and "Innocent" or tostring(info.Role)
 				UI.RoundRolesCache[playerName] = {
 					Role = roleStr,
 					Dead = isDead
 				}
+				anyRoleAdded = true
 
 				local p = Players:FindFirstChild(playerName)
 				if p then
@@ -3012,6 +3346,11 @@ do
 			if not p then
 				UI.RoundRolesCache[playerName] = nil
 			end
+		end
+
+		if replaceAll and not anyRoleAdded then
+			EndRoundToLobby()
+			return
 		end
 
 		SyncHeroStates()
@@ -3048,6 +3387,15 @@ do
 			Connect(roundStartEvent.OnClientEvent, function(_, data)
 				IngestRolesTable(data, true)
 			end)
+		end
+
+		for _, eventName in ipairs({"RoundEnd", "EndRound", "Lobby", "TeleportToLobby"}) do
+			local endEvent = gameplayFolder:FindFirstChild(eventName)
+			if endEvent and endEvent:IsA("RemoteEvent") then
+				Connect(endEvent.OnClientEvent, function()
+					EndRoundToLobby()
+				end)
+			end
 		end
 	end
 end
@@ -3091,28 +3439,39 @@ SpawnTracked(function()
 	while State.Alive do
 		local gunDrop = FindGunDrop()
 		if not gunDrop then
-			task.wait(0.2)
+			task.wait(0.15)
 		else
-			if State.AutoGrab.Enabled and gunDrop.Parent and Player.Character and Player.Character:FindFirstChild("HumanoidRootPart") then
+			if State.AutoGrab.Enabled and gunDrop.Parent and Player.Character then
+				local char = Player.Character
+				local hrp = char:FindFirstChild("HumanoidRootPart")
+				local hum = char:FindFirstChildOfClass("Humanoid")
 				local myRole = GetPlayerRole(Player)
-				if myRole == "Innocent" and not HasGun(Player) then
-					local hrp = Player.Character.HumanoidRootPart
+				if hrp and hum and hum.Health > 0 and myRole == "Innocent" and not HasGun(Player) then
 					local originalCFrame = hrp.CFrame
 
-					hrp.CFrame = gunDrop.CFrame + Vector3.new(0, 2, 0)
+					hrp.CFrame = gunDrop.CFrame
+					ZeroCharacterMomentum(char, hrp)
 
-					DelayTracked(0.1, function()
-						if State.Alive and hrp and hrp.Parent and originalCFrame then
-							hrp.CFrame = originalCFrame
-						end
-					end)
+					if typeof(firetouchinterest) == "function" then
+						pcall(function()
+							firetouchinterest(hrp, gunDrop, 0)
+							firetouchinterest(hrp, gunDrop, 1)
+						end)
+					end
 
-					while State.Alive and gunDrop and gunDrop.Parent do
-						task.wait(0.1)
+					RunService.Heartbeat:Wait()
+
+					if State.Alive and hrp and hrp.Parent and hum and hum.Health > 0 and originalCFrame then
+						hrp.CFrame = originalCFrame
+						ZeroCharacterMomentum(char, hrp)
+					end
+
+					while State.Alive and gunDrop and gunDrop.Parent and not HasGun(Player) do
+						RunService.Heartbeat:Wait()
 					end
 				end
 			end
-			task.wait(0.1)
+			RunService.Heartbeat:Wait()
 		end
 	end
 end)
@@ -3130,22 +3489,16 @@ Fn.ShootAtMurderer = function()
 	if not gunTool then return end
 
 	if not equipped then
-		if tick() - State.LastEquipTick >= 0.2 then
-			State.LastEquipTick = tick()
-			hum:EquipTool(gunTool)
-		end
-		task.wait(0.1)
-		gunTool, equipped = FindGunTool()
+		gunTool, equipped = WaitUntilGunEquipped(char, hum, gunTool, 0.25)
 		if not gunTool or not equipped then return end
 	end
 
 	local _, targetPart = FindMurdererShootTarget()
-	if not targetPart then return end
+	if not targetPart or not targetPart.Parent then return end
 
 	State.LastShootTick = tick()
-	local originPos = GetGunRaycastOrigin(gunTool, hrp).Position
-	local predictedAimPos = ComputePredictedTargetPosition(targetPart, originPos)
-	FireGunAtPosition(gunTool, hrp, predictedAimPos)
+	local liveAimPos = ComputePredictedTargetPosition(targetPart, nil)
+	FireGunAtPosition(gunTool, hrp, liveAimPos)
 end
 
 Fn.UpdateESP = function()
@@ -3200,7 +3553,7 @@ Fn.UpdateESP = function()
 				if roleType == "Murderer" then
 					local espColor = State.Colors.Red
 					espData.Highlight.FillColor = espColor
-					espData.Label.Text = IsHoldingKnife(p) and "[Murderer equips knife]" or "[Murderer]"
+					espData.Label.Text = IsHoldingKnife(p) and "[Murderer Equips Knife]" or "[Murderer]"
 					espData.Label.TextColor3 = espColor
 				elseif roleType == "Sheriff" then
 					local espColor = State.Colors.Blue
@@ -3237,6 +3590,7 @@ end)
 Connect(RunService.Heartbeat, function(dt)
 	if not State.Alive then return end
 	UpdateTrollModes(dt, true)
+	UpdatePlayerModifications()
 
 	local char = Player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -3282,6 +3636,13 @@ Connect(RunService.RenderStepped, function(dt)
 		UI.Tabs.Murderer.BackgroundColor3 = rainbow
 		UI.Tabs.Troll.BackgroundColor3 = rainbow
 		UI.Tabs.Fling.BackgroundColor3 = rainbow
+		UI.Tabs.Player.BackgroundColor3 = rainbow
+		if UI.WalkSpeedSliderFill then
+			UI.WalkSpeedSliderFill.BackgroundColor3 = rainbow
+		end
+		if UI.JumpPowerSliderFill then
+			UI.JumpPowerSliderFill.BackgroundColor3 = rainbow
+		end
 		if UI.FarmSpeedSliderFill then
 			UI.FarmSpeedSliderFill.BackgroundColor3 = rainbow
 		end
@@ -3315,10 +3676,20 @@ Connect(RunService.RenderStepped, function(dt)
 
 	local currentCamera = Workspace.CurrentCamera
 	local _, hasGunInHand = Fn.UpdateAimbotState(true)
-	if State.Aimbot.Enabled and hasGunInHand and Player.Character and Player.Character:FindFirstChild("HumanoidRootPart") and currentCamera then
+	if State.Aimbot.Enabled and hasGunInHand and Player.Character and currentCamera then
+		local myHRP = Player.Character:FindFirstChild("HumanoidRootPart")
 		local _, targetPart = FindMurdererShootTarget()
-		if targetPart then
-			currentCamera.CFrame = CFrame.new(currentCamera.CFrame.Position, targetPart.Position)
+		if myHRP and targetPart then
+			local pivotPos = myHRP.Position + Vector3.new(0, 1.5, 0)
+			local currentDist = math.clamp((currentCamera.CFrame.Position - pivotPos).Magnitude, 3, 18)
+			local backDir = (currentCamera.CFrame.Position - pivotPos)
+			if backDir.Magnitude < 0.001 then
+				backDir = -myHRP.CFrame.LookVector
+			else
+				backDir = backDir.Unit
+			end
+			local anchoredCamPos = pivotPos + (backDir * currentDist)
+			currentCamera.CFrame = CFrame.lookAt(anchoredCamPos, targetPart.Position)
 		end
 	end
 end)
@@ -3326,7 +3697,11 @@ end)
 local function SetupPlayer(p)
 	Connect(p.CharacterRemoving, function()
 		if p == Player then
-			State.SavedJumpState = nil
+			RestoreWallNoClip()
+			State.SavedWalkSpeed = nil
+			State.SavedJumpPower = nil
+			State.SavedUseJumpPower = nil
+			State.SavedJumpHeight = nil
 			if Fn.StopTargetedFling then Fn.StopTargetedFling() end
 			if Fn.StopManualKillAll then Fn.StopManualKillAll() end
 			if Fn.StopCoinFarmFlight then Fn.StopCoinFarmFlight() end
@@ -3336,10 +3711,19 @@ local function SetupPlayer(p)
 	end)
 	Connect(p.CharacterAdded, function()
 		if p == Player then
-			State.SavedJumpState = nil
+			RestoreWallNoClip()
+			State.SavedWalkSpeed = nil
+			State.SavedJumpPower = nil
+			State.SavedUseJumpPower = nil
+			State.SavedJumpHeight = nil
 			if Fn.StopTargetedFling then Fn.StopTargetedFling() end
 			if Fn.StopManualKillAll then Fn.StopManualKillAll() end
 			if Fn.StopCoinFarmFlight then Fn.StopCoinFarmFlight() end
+			DelayTracked(0.05, function()
+				if State.Alive then
+					UpdatePlayerModifications()
+				end
+			end)
 		end
 		RemoveESP(p)
 		UI.HeroPlayers[p] = nil
