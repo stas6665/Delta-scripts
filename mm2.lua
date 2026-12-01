@@ -110,6 +110,7 @@ local State = {
 		Cyan = Color3.fromRGB(55, 190, 220)
 	},
 	ColorNames = {"Red", "Blue", "Green", "Yellow", "Purple", "Pink", "Orange", "Cyan", "Rainbow"},
+	BeamColorModes = {"Default", "Rainbow"},
 	ThemeColors = {
 		Red = Color3.fromRGB(65, 25, 30),
 		Blue = Color3.fromRGB(23, 38, 65),
@@ -172,7 +173,8 @@ local State = {
 		Enabled = false
 	},
 	ShootButton = {
-		Enabled = false
+		Enabled = false,
+		BeamColorMode = "Default"
 	},
 	AutoGrab = {
 		Enabled = false
@@ -214,6 +216,8 @@ local UI = {
 	HeroPlayers = {},
 	TrackedDrops = {},
 	WatchedCoinVisuals = {},
+	OriginalBeamColors = {},
+	ShootRemote = nil,
 	ToggleRecords = {},
 	AccordionRecords = {},
 	ActionButtonRecords = {},
@@ -245,6 +249,7 @@ local UI = {
 }
 
 local Fn = {}
+local MotionTracker = {}
 
 local function Connect(signal, callback)
 	local connection = signal:Connect(callback)
@@ -422,6 +427,7 @@ local function ResetForNewMap()
 	table.clear(UI.RoundRolesCache)
 	table.clear(UI.HeroPlayers)
 	table.clear(UI.TrackedDrops)
+	table.clear(MotionTracker)
 	State.LockedCoinVisual = nil
 	State.CoinTouchAttempts = 0
 	State.CoinLastTouchTick = 0
@@ -553,6 +559,9 @@ local function Cleanup()
 	table.clear(UI.Connections)
 
 	table.clear(UI.WatchedCoinVisuals)
+	table.clear(UI.OriginalBeamColors)
+	UI.ShootRemote = nil
+	table.clear(MotionTracker)
 	ClearAllESP()
 
 	if UI.GUI then
@@ -1084,6 +1093,94 @@ local function BuildUI()
 	Toggle(UI.Pages.Sheriff, "Shoot Murderer button", function(state) State.ShootButton.Enabled = state; UI.ShootButton.Visible = state end)
 	Toggle(UI.Pages.Sheriff, "Auto Grab Gun", function(state) State.AutoGrab.Enabled = state end)
 
+	do
+		local baseHeight = 48
+		local itemHeight = 34
+		local spacing = 6
+		local items = State.BeamColorModes
+		local expandedHeight = baseHeight + (#items * itemHeight) + ((#items - 1) * spacing) + 16
+
+		local container = New("Frame", {
+			Size = UDim2.new(1, -6, 0, baseHeight),
+			BackgroundColor3 = Color3.fromRGB(34, 34, 39),
+			BackgroundTransparency = 0,
+			BorderSizePixel = 0,
+			ClipsDescendants = true
+		}, UI.Pages.Sheriff)
+		Corner(container, 10)
+
+		local head = New("TextButton", {
+			Size = UDim2.new(1, 0, 0, baseHeight),
+			BackgroundTransparency = 1,
+			Text = "Beam Color: " .. State.ShootButton.BeamColorMode .. "     ▼",
+			TextColor3 = Color3.new(1, 1, 1),
+			TextSize = 15,
+			Font = Enum.Font.GothamBold
+		}, container)
+
+		local list = New("Frame", {
+			Position = UDim2.fromOffset(12, baseHeight),
+			Size = UDim2.new(1, -24, 0, expandedHeight - baseHeight - 12),
+			BackgroundTransparency = 1
+		}, container)
+
+		New("UIListLayout", {
+			Padding = UDim.new(0, spacing),
+			SortOrder = Enum.SortOrder.LayoutOrder
+		}, list)
+
+		local open = false
+		table.insert(UI.AccordionRecords, {Container = container, Head = head})
+
+		local function RefreshBeamHeader()
+			head.Text = "Beam Color: " .. State.ShootButton.BeamColorMode .. (open and "     ▲" or "     ▼")
+		end
+
+		for _, modeName in ipairs(items) do
+			local button = New("TextButton", {
+				Size = UDim2.new(1, 0, 0, itemHeight),
+				BackgroundColor3 = Color3.fromRGB(44, 44, 50),
+				BackgroundTransparency = 0,
+				Text = modeName,
+				TextColor3 = Color3.new(1, 1, 1),
+				TextSize = 14,
+				Font = Enum.Font.GothamMedium,
+				BorderSizePixel = 0
+			}, list)
+			Corner(button, 8)
+
+			Connect(button.MouseEnter, function()
+				TweenService:Create(button, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(60, 60, 70)}):Play()
+			end)
+			Connect(button.MouseLeave, function()
+				TweenService:Create(button, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(44, 44, 50)}):Play()
+			end)
+
+			Connect(button.Activated, function()
+				State.ShootButton.BeamColorMode = modeName
+				RefreshBeamHeader()
+				if Fn.ApplyBeamColorMode then
+					Fn.ApplyBeamColorMode()
+				end
+			end)
+		end
+
+		Connect(head.Activated, function()
+			open = not open
+			local targetHeight = open and expandedHeight or baseHeight
+
+			TweenService:Create(container, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+				Size = UDim2.new(1, -6, 0, targetHeight)
+			}):Play()
+
+			RefreshBeamHeader()
+			DelayTracked(0, function()
+				if not State.Alive then return end
+				UI.Pages.Sheriff.CanvasSize = UDim2.new(0, 0, 0, UI.Layouts.Sheriff.AbsoluteContentSize.Y + 16)
+			end)
+		end)
+	end
+
 	Label(UI.Pages.Murderer, "MURDERER COMBAT")
 	Toggle(UI.Pages.Murderer, "Kill all button", function(state)
 		State.MurdererCombat.KillAllButtonEnabled = state
@@ -1593,27 +1690,6 @@ if Player.Character then
 	RestoreOriginalState(initChar, initHum)
 end
 
-local function PlayerHasKnife(p)
-	if p.Character then
-		for _, item in ipairs(p.Character:GetChildren()) do
-			if item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true) then
-				return true
-			end
-		end
-	end
-
-	local backpack = p:FindFirstChildOfClass("Backpack")
-	if backpack then
-		for _, item in ipairs(backpack:GetChildren()) do
-			if item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true) then
-				return true
-			end
-		end
-	end
-
-	return false
-end
-
 local function GetGunState()
 	local char = Player.Character
 	if char then
@@ -1788,51 +1864,26 @@ local function GetPlayerRole(p)
 	return nil
 end
 
-local function IsPlayerAliveInRound()
-	local entry = UI.RoundRolesCache[Player.Name]
-	if not entry then
-		return false
+local function GetCharacterHitbox(char)
+	if not char then return nil end
+	local hitbox = char:FindFirstChild("HumanoidRootPart")
+		or char:FindFirstChild("UpperTorso")
+		or char:FindFirstChild("Torso")
+		or char:FindFirstChild("Head")
+	if hitbox and hitbox:IsA("BasePart") then
+		return hitbox
 	end
-	if entry.Dead == true then
-		return false
-	end
-	return entry.Role ~= nil and entry.Role ~= ""
+	return nil
 end
 
-local function FindPlayerWithKnife()
+local function FindMurdererTarget()
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= Player and p.Character then
+		if p ~= Player and p.Character and GetPlayerRole(p) == "Murderer" then
 			local hum = p.Character:FindFirstChildOfClass("Humanoid")
-			if hum and hum.Health > 0 then
-				local hasKnife = false
-
-				for _, item in ipairs(p.Character:GetChildren()) do
-					if item:IsA("Tool") and item.Name == "Knife" then
-						hasKnife = true
-						break
-					end
-				end
-
-				if not hasKnife then
-					local backpack = p:FindFirstChildOfClass("Backpack")
-					if backpack then
-						for _, item in ipairs(backpack:GetChildren()) do
-							if item:IsA("Tool") and item.Name == "Knife" then
-								hasKnife = true
-								break
-							end
-						end
-					end
-				end
-
-				if hasKnife then
-					local hitbox = p.Character:FindFirstChild("HumanoidRootPart")
-						or p.Character:FindFirstChild("UpperTorso")
-						or p.Character:FindFirstChild("Torso")
-						or p.Character:FindFirstChild("Head")
-					if hitbox and hitbox:IsA("BasePart") then
-						return p, hitbox
-					end
+			if not hum or hum.Health > 0 then
+				local hitbox = GetCharacterHitbox(p.Character)
+				if hitbox then
+					return p, hitbox
 				end
 			end
 		end
@@ -1848,11 +1899,8 @@ local function FindSheriffOrHeroTarget()
 			if role == "Sheriff" or role == "Hero" then
 				local hum = p.Character:FindFirstChildOfClass("Humanoid")
 				if not hum or hum.Health > 0 then
-					local targetPart = p.Character:FindFirstChild("HumanoidRootPart")
-						or p.Character:FindFirstChild("UpperTorso")
-						or p.Character:FindFirstChild("Torso")
-						or p.Character:FindFirstChild("Head")
-					if targetPart and targetPart:IsA("BasePart") then
+					local targetPart = GetCharacterHitbox(p.Character)
+					if targetPart then
 						return p, targetPart
 					end
 				end
@@ -1880,27 +1928,7 @@ local function FindSheriffOrHeroTarget()
 end
 
 local function FindMurdererFlingTarget()
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= Player and p.Character and GetPlayerRole(p) == "Murderer" then
-			local hum = p.Character:FindFirstChildOfClass("Humanoid")
-			if not hum or hum.Health > 0 then
-				local targetPart = p.Character:FindFirstChild("HumanoidRootPart")
-					or p.Character:FindFirstChild("Torso")
-					or p.Character:FindFirstChild("UpperTorso")
-					or p.Character:FindFirstChild("Head")
-				if targetPart and targetPart:IsA("BasePart") then
-					return p, targetPart
-				end
-			end
-		end
-	end
-
-	local knifePlayer, knifePart = FindPlayerWithKnife()
-	if knifePlayer and knifePart then
-		return knifePlayer, knifePart
-	end
-
-	return nil, nil
+	return FindMurdererTarget()
 end
 
 local function GetFlingRootPart(character)
@@ -1972,16 +2000,7 @@ end
 local function GetSelectedTrollHead()
 	local target = State.Troll.TargetPlayer
 	if not target then
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p ~= Player and GetPlayerRole(p) == "Murderer" and p.Character then
-				target = p
-				break
-			end
-		end
-		if not target then
-			local knifeTarget = FindPlayerWithKnife()
-			target = knifeTarget
-		end
+		target = select(1, FindMurdererTarget())
 	end
 
 	if target and target ~= Player and target.Parent and target.Character then
@@ -2121,9 +2140,9 @@ local function UpdateTrollModes(dt, advancePhase)
 		end
 
 		local horizPos = Vector3.new(targetHead.Position.X, 0, targetHead.Position.Z) + (flatLook * (0.55 + pullOutOffset))
-		local headLevelPos = Vector3.new(horizPos.X, targetHead.Position.Y + 0.15, horizPos.Z)
-		local lookTargetPos = Vector3.new(targetHead.Position.X, headLevelPos.Y, targetHead.Position.Z)
-		activeCFrame = CFrame.lookAt(headLevelPos, lookTargetPos)
+		local legStartAtFacePos = Vector3.new(horizPos.X, targetHead.Position.Y + 1.55, horizPos.Z)
+		local faceTargetPos = Vector3.new(targetHead.Position.X, targetHead.Position.Y, targetHead.Position.Z)
+		activeCFrame = CFrame.lookAt(legStartAtFacePos, faceTargetPos)
 	end
 
 	if activeCFrame then
@@ -2703,32 +2722,279 @@ local function TryKillAllWhenFullBag(char, hrp, hum)
 	return true
 end
 
-local function FireGunAtHitbox(gunTool, hrp, targetPart)
+local function TrackTargetMotion(targetPlayer, targetPart)
+	if not targetPlayer or not targetPart or not targetPart.Parent then
+		return targetPart and targetPart.Position or Vector3.zero, Vector3.zero, Vector3.zero
+	end
+
+	local now = os.clock()
+	local rawPos = targetPart.Position
+	local partVel = targetPart.AssemblyLinearVelocity or Vector3.zero
+	local entry = MotionTracker[targetPlayer]
+
+	if not entry then
+		MotionTracker[targetPlayer] = {
+			LastPos = rawPos,
+			Vel = partVel,
+			Accel = Vector3.zero,
+			LastTick = now
+		}
+		return rawPos, partVel, Vector3.zero
+	end
+
+	local dt = now - entry.LastTick
+	if dt > 0.001 and dt < 0.25 then
+		local deltaPos = rawPos - entry.LastPos
+		if deltaPos.Magnitude < 35 then
+			local measuredVel = deltaPos / dt
+			local blendedVel = (measuredVel * 0.55) + (partVel * 0.45)
+
+			local horizOld = Vector3.new(entry.Vel.X, 0, entry.Vel.Z)
+			local horizNew = Vector3.new(blendedVel.X, 0, blendedVel.Z)
+			if horizOld.Magnitude > 6 and horizNew.Magnitude > 6 and horizOld.Unit:Dot(horizNew.Unit) < -0.25 then
+				blendedVel = Vector3.new(measuredVel.X * 0.75 + partVel.X * 0.25, blendedVel.Y, measuredVel.Z * 0.75 + partVel.Z * 0.25)
+			end
+
+			local smoothFactor = math.clamp(dt * 18, 0.15, 0.85)
+			local smoothVel = entry.Vel:Lerp(blendedVel, smoothFactor)
+
+			local rawAccel = (smoothVel - entry.Vel) / dt
+			local clampedAccel = Vector3.new(
+				math.clamp(rawAccel.X, -140, 140),
+				math.clamp(rawAccel.Y, -300, 300),
+				math.clamp(rawAccel.Z, -140, 140)
+			)
+			entry.Accel = entry.Accel:Lerp(clampedAccel, math.clamp(dt * 14, 0.15, 0.75))
+			entry.Vel = smoothVel
+		else
+			entry.Vel = partVel
+			entry.Accel = Vector3.zero
+		end
+		entry.LastPos = rawPos
+		entry.LastTick = now
+	elseif dt >= 0.25 then
+		entry.LastPos = rawPos
+		entry.Vel = partVel
+		entry.Accel = Vector3.zero
+		entry.LastTick = now
+	end
+
+	return rawPos, entry.Vel, entry.Accel
+end
+
+local function GetBestAimPart(char)
+	if not char then return nil end
+	local torso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local head = char:FindFirstChild("Head")
+
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local state = hum and hum:GetState()
+	local airborne = state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Jumping
+
+	if airborne then
+		return torso or hrp or head
+	end
+	return hrp or torso or head
+end
+
+local function GetAccurateTargetCFrame(hrp, targetPlayer, targetPart)
+	local aimPart = (targetPlayer and targetPlayer.Character and GetBestAimPart(targetPlayer.Character)) or targetPart
+	local currentPos, vel, accel = TrackTargetMotion(targetPlayer, aimPart)
+	local hum = targetPlayer and targetPlayer.Character and targetPlayer.Character:FindFirstChildOfClass("Humanoid")
+
+	local originPos = (hrp and hrp.Position) or currentPos
+	local dist = (currentPos - originPos).Magnitude
+
+	local pingSec = 0
+	pcall(function()
+		pingSec = math.clamp(Player:GetNetworkPing(), 0, 0.2)
+	end)
+
+	local travelTime = math.clamp((dist / 150) + (pingSec * 0.65) + 0.025, 0.012, 0.18)
+
+	local horizVelX = vel.X + (accel.X * travelTime * 0.3)
+	local horizVelZ = vel.Z + (accel.Z * travelTime * 0.3)
+	local targetX = currentPos.X + (horizVelX * travelTime)
+	local targetZ = currentPos.Z + (horizVelZ * travelTime)
+
+	local state = hum and hum:GetState()
+	local isAirborne = state == Enum.HumanoidStateType.Freefall
+		or state == Enum.HumanoidStateType.Jumping
+		or math.abs(vel.Y) > 2.0
+
+	local targetY = currentPos.Y
+	if isAirborne then
+		local g = Workspace.Gravity or 196.2
+		local predictedY = currentPos.Y + (vel.Y * travelTime) - (0.5 * g * travelTime * travelTime) + (accel.Y * travelTime * travelTime * 0.25)
+		targetY = math.clamp(predictedY, currentPos.Y - 14, currentPos.Y + 14)
+	end
+
+	return CFrame.new(targetX, targetY, targetZ)
+end
+
+local function DoesSegmentPassNearTarget(startPos, endPos, targetChar, radius)
+	if not targetChar then return false end
+	local seg = endPos - startPos
+	local segLenSq = seg.Magnitude * seg.Magnitude
+	if segLenSq < 1e-4 then return false end
+
+	local hitRadius = radius or 3.0
+	for _, partName in ipairs({ "HumanoidRootPart", "UpperTorso", "Torso", "Head" }) do
+		local part = targetChar:FindFirstChild(partName)
+		if part and part:IsA("BasePart") then
+			local rel = part.Position - startPos
+			local t = math.clamp(rel:Dot(seg) / segLenSq, 0, 1)
+			local closest = startPos + (seg * t)
+			if (part.Position - closest).Magnitude <= hitRadius then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function BuildRainbowColorSequence(phaseOffset)
+	local offset = phaseOffset or 0
+	local steps = 6
+	local keypoints = {}
+
+	for i = 0, steps do
+		local t = i / steps
+		local hue = (t + offset) % 1
+		table.insert(keypoints, ColorSequenceKeypoint.new(t, Color3.fromHSV(hue, 0.9, 1)))
+	end
+
+	return ColorSequence.new(keypoints)
+end
+
+local function CollectNativeBeams(gunTool)
+	local beams = {}
+	local seen = {}
+
+	local function AddBeamsFrom(root)
+		if not root then return end
+		for _, desc in ipairs(root:GetDescendants()) do
+			if desc:IsA("Beam") and not seen[desc] then
+				seen[desc] = true
+				if UI.OriginalBeamColors[desc] == nil then
+					UI.OriginalBeamColors[desc] = desc.Color
+				end
+				table.insert(beams, desc)
+			end
+		end
+	end
+
+	AddBeamsFrom(gunTool)
+	AddBeamsFrom(Player.Character)
+
+	local camera = Workspace.CurrentCamera
+	if camera then
+		AddBeamsFrom(camera)
+	end
+
+	for _, obj in ipairs(Workspace:GetChildren()) do
+		if obj ~= Player.Character and obj.Name ~= "Map" then
+			local lower = string.lower(obj.Name)
+			if string.find(lower, "beam") or string.find(lower, "laser") or string.find(lower, "ray") or string.find(lower, "shot") then
+				AddBeamsFrom(obj)
+			end
+		end
+	end
+
+	return beams
+end
+
+Fn.ApplyBeamColorMode = function(gunTool)
+	if not State.Alive then return end
+	local activeGun = gunTool or select(1, FindGunTool())
+	local beams = CollectNativeBeams(activeGun)
+	local isRainbow = (State.ShootButton and State.ShootButton.BeamColorMode) == "Rainbow"
+	local rainbowSeq = BuildRainbowColorSequence((tick() * 0.8) % 1)
+
+	for _, beam in ipairs(beams) do
+		if beam and beam.Parent then
+			if isRainbow then
+				beam.Color = rainbowSeq
+			elseif UI.OriginalBeamColors[beam] then
+				beam.Color = UI.OriginalBeamColors[beam]
+			end
+		end
+	end
+end
+
+local function FindShootEvent(gunTool)
+	if UI.ShootRemote and UI.ShootRemote.Parent then
+		return UI.ShootRemote
+	end
+
+	if gunTool then
+		local toolEvent = gunTool:FindFirstChild("Shoot", true)
+		if toolEvent and toolEvent:IsA("RemoteEvent") then
+			UI.ShootRemote = toolEvent
+			return toolEvent
+		end
+	end
+
+	local repEvent = ReplicatedStorage:FindFirstChild("Shoot", true)
+	if repEvent and repEvent:IsA("RemoteEvent") then
+		UI.ShootRemote = repEvent
+		return repEvent
+	end
+
+	return nil
+end
+
+local function FireGunAtHitbox(gunTool, hrp, targetPlayer, targetPart)
 	if not gunTool or not hrp or not targetPart or not targetPart.Parent then
 		return
 	end
 
-	local targetPos = targetPart.Position
-	local flatLook = Vector3.new(targetPos.X, hrp.Position.Y, targetPos.Z)
-	if (flatLook - hrp.Position).Magnitude > 0.1 then
-		hrp.CFrame = CFrame.lookAt(hrp.Position, flatLook)
-	end
-
+	local aimPart = (targetPlayer and targetPlayer.Character and GetBestAimPart(targetPlayer.Character)) or targetPart
+	local targetCFrame = GetAccurateTargetCFrame(hrp, targetPlayer, aimPart)
+	local targetPos = targetCFrame.Position
 	local originCFrame = GetGunRaycastOrigin(gunTool, hrp)
-	local targetCFrame = CFrame.new(targetPos)
+	local startPos = originCFrame.Position
 
-	local shootEvent = gunTool:FindFirstChild("Shoot", true)
-	if not (shootEvent and shootEvent:IsA("RemoteEvent")) then
-		shootEvent = gunTool:FindFirstChildWhichIsA("RemoteEvent", true)
+	if targetPlayer and targetPlayer.Character then
+		local predictedHits = DoesSegmentPassNearTarget(startPos, targetPos, targetPlayer.Character, 3.0)
+		if not predictedHits then
+			local currentAimPos = aimPart.Position
+			local currentHits = DoesSegmentPassNearTarget(startPos, currentAimPos, targetPlayer.Character, 3.2)
+			if currentHits then
+				targetPos = currentAimPos
+			else
+				local midPos = currentAimPos:Lerp(targetPos, 0.5)
+				if DoesSegmentPassNearTarget(startPos, midPos, targetPlayer.Character, 3.2) then
+					targetPos = midPos
+				else
+					targetPos = currentAimPos
+				end
+			end
+		end
 	end
 
-	if shootEvent and shootEvent:IsA("RemoteEvent") then
+	Fn.ApplyBeamColorMode(gunTool)
+
+	local shootEvent = FindShootEvent(gunTool)
+	if shootEvent then
 		pcall(function()
-			shootEvent:FireServer(originCFrame, targetCFrame)
+			shootEvent:FireServer(targetPos, startPos)
 		end)
 	else
 		pcall(function()
 			gunTool:Activate()
+		end)
+	end
+
+	if (State.ShootButton and State.ShootButton.BeamColorMode) == "Rainbow" then
+		SpawnTracked(function()
+			local deadline = os.clock() + 0.2
+			while State.Alive and os.clock() < deadline and (State.ShootButton and State.ShootButton.BeamColorMode) == "Rainbow" do
+				Fn.ApplyBeamColorMode(gunTool)
+				RunService.RenderStepped:Wait()
+			end
 		end)
 	end
 end
@@ -2738,7 +3004,7 @@ local function TryAutoShootMurdererWhenFullBag(_, _, hum)
 		return false
 	end
 
-	local _, targetPart = FindPlayerWithKnife()
+	local _, targetPart = FindMurdererTarget()
 	if not targetPart or not targetPart.Parent then
 		return false
 	end
@@ -2830,14 +3096,13 @@ Connect(Workspace.DescendantRemoving, function(descendant)
 	end
 end)
 
-local function IsCoinVisualActive(part)
+local function IsCoinPartActive(part)
 	if part == nil
 		or typeof(part) ~= "Instance"
 		or not part:IsA("BasePart")
-		or part.Name ~= "CoinVisual"
 		or part.Parent == nil
 		or not part:IsDescendantOf(Workspace) then
-		if part then
+		if part and part.Name == "CoinVisual" then
 			OnCoinVisualRemoved(part)
 		end
 		return false
@@ -2847,23 +3112,54 @@ local function IsCoinVisualActive(part)
 		return false
 	end
 
-	WatchCoinVisualRemoval(part)
+	if part.Name == "CoinVisual" then
+		WatchCoinVisualRemoval(part)
+	end
 	return true
 end
 
-local function GetCoinVisualFromServer(coinObj)
+local function IsCoinVisualActive(part)
+	return IsCoinPartActive(part)
+end
+
+local function ResolveCoinTargetPart(coinObj)
 	if not coinObj or not coinObj.Parent or not coinObj:IsDescendantOf(Workspace) then
 		return nil
 	end
-	if coinObj:IsA("BasePart") and coinObj.Name == "CoinVisual" then
-		WatchCoinVisualRemoval(coinObj)
-		return coinObj
+
+	if coinObj:IsA("BasePart") then
+		if IsCoinPartActive(coinObj) then
+			return coinObj
+		end
+		return nil
 	end
-	local visual = coinObj:FindFirstChild("CoinVisual") or coinObj:FindFirstChild("CoinVisual", true)
-	if IsCoinVisualActive(visual) then
+
+	local visual = coinObj:FindFirstChild("CoinVisual", true)
+	if visual and visual:IsA("BasePart") and IsCoinPartActive(visual) then
 		return visual
 	end
-	return nil
+
+	for _, desc in ipairs(coinObj:GetDescendants()) do
+		if desc:IsA("BasePart") and desc.Transparency < 0.99 then
+			local lower = string.lower(desc.Name)
+			if string.find(lower, "coin") or desc.Name == "Handle" then
+				return desc
+			end
+		end
+	end
+
+	return coinObj:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function IsInsideCoinContainer(obj)
+	local current = obj and obj.Parent
+	while current and current ~= Workspace do
+		if current.Name == "CoinContainer" or current.Name == "Coins" or current.Name == "Coin_Server" then
+			return true
+		end
+		current = current.Parent
+	end
+	return false
 end
 
 local function CollectCoinVisualParts()
@@ -2871,21 +3167,23 @@ local function CollectCoinVisualParts()
 	local seen = {}
 
 	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj.Name == "CoinVisual" and obj:IsA("BasePart") and obj.Parent then
-			local parentModelOrFolder = obj.Parent
-			local isValidCoin = parentModelOrFolder.Name == "Coin_Server"
-				or (parentModelOrFolder.Parent and parentModelOrFolder.Parent.Name == "CoinContainer")
-				or (parentModelOrFolder.Name == "CoinContainer")
-			if isValidCoin and not seen[obj] then
+		if obj:IsA("BasePart") and obj.Parent and obj.Transparency < 0.99 then
+			local isCoin = (obj.Name == "CoinVisual")
+				or (obj.Parent.Name == "Coin_Server")
+				or (IsInsideCoinContainer(obj) and (obj.Name == "Coin" or string.find(string.lower(obj.Name), "coin") ~= nil))
+
+			if isCoin and not seen[obj] then
 				seen[obj] = true
-				WatchCoinVisualRemoval(obj)
+				if obj.Name == "CoinVisual" then
+					WatchCoinVisualRemoval(obj)
+				end
 				table.insert(parts, obj)
 			end
 		elseif obj.Name == "Coin_Server" then
-			local visual = GetCoinVisualFromServer(obj)
-			if IsCoinVisualActive(visual) and not seen[visual] then
-				seen[visual] = true
-				table.insert(parts, visual)
+			local resolved = ResolveCoinTargetPart(obj)
+			if resolved and not seen[resolved] then
+				seen[resolved] = true
+				table.insert(parts, resolved)
 			end
 		end
 	end
@@ -2904,7 +3202,7 @@ local function FindNearestCoinVisual(fromPos, excludePart)
 	local bestAnyDist = math.huge
 
 	for _, part in ipairs(candidates) do
-		if IsCoinVisualActive(part) and part ~= excludePart then
+		if IsCoinPartActive(part) and part ~= excludePart then
 			local dist = (part.Position - fromPos).Magnitude
 
 			if dist < bestAnyDist then
@@ -2927,7 +3225,7 @@ local function FindNearestCoinVisual(fromPos, excludePart)
 		return bestAnyPart, bestAnyDist
 	end
 
-	if excludePart and IsCoinVisualActive(excludePart) then
+	if excludePart and IsCoinPartActive(excludePart) then
 		return excludePart, (excludePart.Position - fromPos).Magnitude
 	end
 
@@ -2944,11 +3242,11 @@ local function FaceCoinCFrame(nextPos, goalPos)
 end
 
 local function TouchCoinWithBody(char, hrp, coinVisual)
-	if not IsCoinVisualActive(coinVisual) then return end
+	if not IsCoinPartActive(coinVisual) then return end
 
 	if typeof(firetouchinterest) == "function" then
 		pcall(function()
-			for _, partName in ipairs({ "LeftFoot", "RightFoot", "LeftLowerLeg", "RightLowerLeg", "Left Leg", "Right Leg" }) do
+			for _, partName in ipairs({ "LeftFoot", "RightFoot", "LeftLowerLeg", "RightLowerLeg", "Left Leg", "Right Leg", "UpperTorso", "Torso" }) do
 				local limb = char and char:FindFirstChild(partName)
 				if limb and limb:IsA("BasePart") then
 					firetouchinterest(limb, coinVisual, 0)
@@ -2978,17 +3276,18 @@ local function UpdateCoinAutoFarm(dt)
 		return
 	end
 
-	if not IsPlayerAliveInRound() then
+	local char = Player.Character
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum or hum.Health <= 0 then
 		if State.CoinFarmActive then
 			Fn.StopCoinFarmFlight()
 		end
 		return
 	end
 
-	local char = Player.Character
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hum or hum.Health <= 0 then
+	local roleEntry = UI.RoundRolesCache[Player.Name]
+	if roleEntry and roleEntry.Dead == true then
 		if State.CoinFarmActive then
 			Fn.StopCoinFarmFlight()
 		end
@@ -3022,14 +3321,14 @@ local function UpdateCoinAutoFarm(dt)
 	local currentPos = hrp.Position
 	local targetCoin = State.LockedCoinVisual
 
-	if not IsCoinVisualActive(targetCoin) or (State.CoinTouchAttempts or 0) >= 6 then
+	if not IsCoinPartActive(targetCoin) or (State.CoinTouchAttempts or 0) >= 6 then
 		local prevCoin = targetCoin
 		ClearLockedCoinState()
 		targetCoin = FindNearestCoinVisual(currentPos, prevCoin) or FindNearestCoinVisual(currentPos, nil)
 		State.LockedCoinVisual = targetCoin
 	end
 
-	if not IsCoinVisualActive(targetCoin) then
+	if not IsCoinPartActive(targetCoin) then
 		ClearLockedCoinState()
 		if State.CoinFarmActive then
 			DisableFullCoinFarmNoClip(char, hum)
@@ -3044,12 +3343,6 @@ local function UpdateCoinAutoFarm(dt)
 	hum.Sit = false
 	DisableCharacterAnimationsForFarm(char, hum)
 
-	pcall(function()
-		if hum:GetState() ~= Enum.HumanoidStateType.Physics then
-			hum:ChangeState(Enum.HumanoidStateType.Physics)
-		end
-	end)
-
 	local stepDt = math.clamp(dt or (1 / 60), 0, 0.05)
 	local speed = GetFarmSpeed()
 	local maxStep = speed * stepDt
@@ -3060,7 +3353,7 @@ local function UpdateCoinAutoFarm(dt)
 	local reached = false
 	local nextPos
 
-	if dist <= math.max(maxStep, 2.0) then
+	if dist <= math.max(maxStep, 2.2) then
 		nextPos = goalPos
 		reached = true
 	else
@@ -3076,7 +3369,7 @@ local function UpdateCoinAutoFarm(dt)
 	DisableCharacterAnimationsForFarm(char, hum)
 
 	for _, nearbyCoin in ipairs(CollectCoinVisualParts()) do
-		if IsCoinVisualActive(nearbyCoin) and (nearbyCoin.Position - nextPos).Magnitude <= 5.0 then
+		if IsCoinPartActive(nearbyCoin) and (nearbyCoin.Position - nextPos).Magnitude <= 5.5 then
 			TouchCoinWithBody(char, hrp, nearbyCoin)
 		end
 	end
@@ -3093,7 +3386,7 @@ local function UpdateCoinAutoFarm(dt)
 			TouchCoinWithBody(char, hrp, targetCoin)
 		end
 
-		if not IsCoinVisualActive(targetCoin)
+		if not IsCoinPartActive(targetCoin)
 			or (now - State.CoinReachedSinceTick) >= 0.05
 			or (State.CoinTouchAttempts or 0) >= 3 then
 			local prevCoin = targetCoin
@@ -3273,7 +3566,7 @@ Fn.ShootAtMurderer = function()
 		return
 	end
 
-	local targetPlayer, targetPart = FindPlayerWithKnife()
+	local targetPlayer, targetPart = FindMurdererTarget()
 	if not targetPlayer or not targetPart or not targetPart.Parent then
 		return
 	end
@@ -3291,14 +3584,15 @@ Fn.ShootAtMurderer = function()
 		RunService.Heartbeat:Wait()
 	end
 
-	local _, freshHitbox = FindPlayerWithKnife()
+	local freshPlayer, freshHitbox = FindMurdererTarget()
+	local activePlayer = (freshPlayer and freshPlayer.Parent) and freshPlayer or targetPlayer
 	local activeHitbox = (freshHitbox and freshHitbox.Parent) and freshHitbox or targetPart
 	if not activeHitbox or not activeHitbox.Parent then
 		return
 	end
 
 	State.LastShootTick = tick()
-	FireGunAtHitbox(gunTool, hrp, activeHitbox)
+	FireGunAtHitbox(gunTool, hrp, activePlayer, activeHitbox)
 end
 
 Fn.UpdateESP = function()
@@ -3415,6 +3709,10 @@ Connect(RunService.RenderStepped, function(dt)
 
 	UpdateTrollModes(dt, false)
 
+	if (State.ShootButton and State.ShootButton.BeamColorMode) == "Rainbow" and Fn.ApplyBeamColorMode then
+		Fn.ApplyBeamColorMode()
+	end
+
 	local rainbow = Color3.fromHSV((tick() * 0.25) % 1, 0.85, 1)
 	if State.RainbowOutline then
 		UI.MainStroke.Color = rainbow
@@ -3470,7 +3768,7 @@ Connect(RunService.RenderStepped, function(dt)
 	local _, hasGunInHand = Fn.UpdateAimbotState(true)
 	if State.Aimbot.Enabled and hasGunInHand and Player.Character and currentCamera then
 		local myHRP = Player.Character:FindFirstChild("HumanoidRootPart")
-		local _, targetPart = FindPlayerWithKnife()
+		local _, targetPart = FindMurdererTarget()
 		if myHRP and targetPart then
 			local pivotPos = myHRP.Position + Vector3.new(0, 1.5, 0)
 			local currentDist = math.clamp((currentCamera.CFrame.Position - pivotPos).Magnitude, 3, 18)
@@ -3493,6 +3791,7 @@ local function SetupPlayer(p)
 			if Fn.StopManualKillAll then Fn.StopManualKillAll() end
 			if Fn.StopCoinFarmFlight then Fn.StopCoinFarmFlight() end
 		end
+		MotionTracker[p] = nil
 		RemoveESP(p)
 		UI.HeroPlayers[p] = nil
 	end)
@@ -3509,6 +3808,7 @@ local function SetupPlayer(p)
 				end
 			end)
 		end
+		MotionTracker[p] = nil
 		RemoveESP(p)
 		UI.HeroPlayers[p] = nil
 		DelayTracked(0.1, function()
@@ -3520,6 +3820,7 @@ end
 for _, p in ipairs(Players:GetPlayers()) do SetupPlayer(p) end
 Connect(Players.PlayerAdded, function(p) SetupPlayer(p) end)
 Connect(Players.PlayerRemoving, function(p)
+	MotionTracker[p] = nil
 	RemoveESP(p)
 	UI.RoundRolesCache[p.Name] = nil
 	UI.HeroPlayers[p] = nil
