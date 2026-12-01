@@ -1672,7 +1672,7 @@ local function WaitUntilGunEquipped(char, hum, gunTool, timeoutSec)
 		return gunTool, true
 	end
 
-	local deadline = os.clock() + (timeoutSec or 0.25)
+	local deadline = os.clock() + (timeoutSec or 0.3)
 	while State.Alive and gunTool.Parent ~= char and os.clock() < deadline do
 		if hum.Health <= 0 or not gunTool.Parent then
 			break
@@ -1799,44 +1799,46 @@ local function IsPlayerAliveInRound()
 	return entry.Role ~= nil and entry.Role ~= ""
 end
 
-local function FindKnifeMurdererTarget()
+local function FindPlayerWithKnife()
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= Player and p.Character and PlayerHasKnife(p) then
+		if p ~= Player and p.Character then
 			local hum = p.Character:FindFirstChildOfClass("Humanoid")
-			if not hum or hum.Health > 0 then
-				local targetPart = p.Character:FindFirstChild("HumanoidRootPart")
-					or p.Character:FindFirstChild("Head")
-				if targetPart and targetPart:IsA("BasePart") then
-					return p, targetPart
+			if hum and hum.Health > 0 then
+				local hasKnife = false
+
+				for _, item in ipairs(p.Character:GetChildren()) do
+					if item:IsA("Tool") and item.Name == "Knife" then
+						hasKnife = true
+						break
+					end
+				end
+
+				if not hasKnife then
+					local backpack = p:FindFirstChildOfClass("Backpack")
+					if backpack then
+						for _, item in ipairs(backpack:GetChildren()) do
+							if item:IsA("Tool") and item.Name == "Knife" then
+								hasKnife = true
+								break
+							end
+						end
+					end
+				end
+
+				if hasKnife then
+					local hitbox = p.Character:FindFirstChild("HumanoidRootPart")
+						or p.Character:FindFirstChild("UpperTorso")
+						or p.Character:FindFirstChild("Torso")
+						or p.Character:FindFirstChild("Head")
+					if hitbox and hitbox:IsA("BasePart") then
+						return p, hitbox
+					end
 				end
 			end
 		end
 	end
+
 	return nil, nil
-end
-
-local function GetMurdererAimPart(char)
-	if not char then return nil end
-	return char:FindFirstChild("HumanoidRootPart")
-		or char:FindFirstChild("UpperTorso")
-		or char:FindFirstChild("Torso")
-		or char:FindFirstChild("Head")
-end
-
-local function FindMurdererShootTarget()
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= Player and p.Character and GetPlayerRole(p) == "Murderer" then
-			local hum = p.Character:FindFirstChildOfClass("Humanoid")
-			if not hum or hum.Health > 0 then
-				local targetPart = GetMurdererAimPart(p.Character)
-				if targetPart and targetPart:IsA("BasePart") and targetPart.Parent then
-					return p, targetPart
-				end
-			end
-		end
-	end
-
-	return FindKnifeMurdererTarget()
 end
 
 local function FindSheriffOrHeroTarget()
@@ -1877,13 +1879,6 @@ local function FindSheriffOrHeroTarget()
 	return nil, nil
 end
 
-local function GetExactMurdererAimPos(targetPart)
-	if not targetPart or not targetPart.Parent then
-		return nil
-	end
-	return targetPart.Position
-end
-
 local function FindMurdererFlingTarget()
 	for _, p in ipairs(Players:GetPlayers()) do
 		if p ~= Player and p.Character and GetPlayerRole(p) == "Murderer" then
@@ -1900,7 +1895,7 @@ local function FindMurdererFlingTarget()
 		end
 	end
 
-	local knifePlayer, knifePart = FindKnifeMurdererTarget()
+	local knifePlayer, knifePart = FindPlayerWithKnife()
 	if knifePlayer and knifePart then
 		return knifePlayer, knifePart
 	end
@@ -1984,7 +1979,7 @@ local function GetSelectedTrollHead()
 			end
 		end
 		if not target then
-			local knifeTarget = FindKnifeMurdererTarget()
+			local knifeTarget = FindPlayerWithKnife()
 			target = knifeTarget
 		end
 	end
@@ -2708,11 +2703,25 @@ local function TryKillAllWhenFullBag(char, hrp, hum)
 	return true
 end
 
-local function FireGunAtPosition(gunTool, hrp, aimPos)
+local function FireGunAtHitbox(gunTool, hrp, targetPart)
+	if not gunTool or not hrp or not targetPart or not targetPart.Parent then
+		return
+	end
+
+	local targetPos = targetPart.Position
+	local flatLook = Vector3.new(targetPos.X, hrp.Position.Y, targetPos.Z)
+	if (flatLook - hrp.Position).Magnitude > 0.1 then
+		hrp.CFrame = CFrame.lookAt(hrp.Position, flatLook)
+	end
+
 	local originCFrame = GetGunRaycastOrigin(gunTool, hrp)
-	local targetCFrame = CFrame.new(aimPos)
+	local targetCFrame = CFrame.new(targetPos)
 
 	local shootEvent = gunTool:FindFirstChild("Shoot", true)
+	if not (shootEvent and shootEvent:IsA("RemoteEvent")) then
+		shootEvent = gunTool:FindFirstChildWhichIsA("RemoteEvent", true)
+	end
+
 	if shootEvent and shootEvent:IsA("RemoteEvent") then
 		pcall(function()
 			shootEvent:FireServer(originCFrame, targetCFrame)
@@ -2724,12 +2733,12 @@ local function FireGunAtPosition(gunTool, hrp, aimPos)
 	end
 end
 
-local function TryAutoShootMurdererWhenFullBag(_, hrp, hum)
+local function TryAutoShootMurdererWhenFullBag(_, _, hum)
 	if not State.Farming.ShootMurdererWhenFullBag then
 		return false
 	end
 
-	local _, targetPart = FindMurdererShootTarget()
+	local _, targetPart = FindPlayerWithKnife()
 	if not targetPart or not targetPart.Parent then
 		return false
 	end
@@ -2831,6 +2840,10 @@ local function IsCoinVisualActive(part)
 		if part then
 			OnCoinVisualRemoved(part)
 		end
+		return false
+	end
+
+	if part.Transparency >= 0.99 then
 		return false
 	end
 
@@ -3008,12 +3021,12 @@ local function UpdateCoinAutoFarm(dt)
 
 	local currentPos = hrp.Position
 	local targetCoin = State.LockedCoinVisual
-	if not IsCoinVisualActive(targetCoin) then
-		targetCoin = FindNearestCoinVisual(currentPos, nil)
+
+	if not IsCoinVisualActive(targetCoin) or (State.CoinTouchAttempts or 0) >= 6 then
+		local prevCoin = targetCoin
+		ClearLockedCoinState()
+		targetCoin = FindNearestCoinVisual(currentPos, prevCoin) or FindNearestCoinVisual(currentPos, nil)
 		State.LockedCoinVisual = targetCoin
-		State.CoinTouchAttempts = 0
-		State.CoinLastTouchTick = 0
-		State.CoinReachedSinceTick = nil
 	end
 
 	if not IsCoinVisualActive(targetCoin) then
@@ -3031,7 +3044,13 @@ local function UpdateCoinAutoFarm(dt)
 	hum.Sit = false
 	DisableCharacterAnimationsForFarm(char, hum)
 
-	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
+	pcall(function()
+		if hum:GetState() ~= Enum.HumanoidStateType.Physics then
+			hum:ChangeState(Enum.HumanoidStateType.Physics)
+		end
+	end)
+
+	local stepDt = math.clamp(dt or (1 / 60), 0, 0.05)
 	local speed = GetFarmSpeed()
 	local maxStep = speed * stepDt
 
@@ -3041,19 +3060,23 @@ local function UpdateCoinAutoFarm(dt)
 	local reached = false
 	local nextPos
 
-	if dist <= maxStep or dist <= 1.5 then
+	if dist <= math.max(maxStep, 2.0) then
 		nextPos = goalPos
 		reached = true
 	else
 		nextPos = currentPos + (toCoin.Unit * maxStep)
+		if toCoin.Y <= 0 and nextPos.Y > goalPos.Y then
+			nextPos = Vector3.new(nextPos.X, goalPos.Y, nextPos.Z)
+		end
 	end
 
+	ZeroCharacterMomentum(char, hrp)
 	hrp.CFrame = FaceCoinCFrame(nextPos, goalPos)
 	ZeroCharacterMomentum(char, hrp)
 	DisableCharacterAnimationsForFarm(char, hum)
 
 	for _, nearbyCoin in ipairs(CollectCoinVisualParts()) do
-		if IsCoinVisualActive(nearbyCoin) and (nearbyCoin.Position - nextPos).Magnitude <= 4.5 then
+		if IsCoinVisualActive(nearbyCoin) and (nearbyCoin.Position - nextPos).Magnitude <= 5.0 then
 			TouchCoinWithBody(char, hrp, nearbyCoin)
 		end
 	end
@@ -3064,17 +3087,18 @@ local function UpdateCoinAutoFarm(dt)
 			State.CoinReachedSinceTick = now
 		end
 
-		if (now - (State.CoinLastTouchTick or 0)) >= 0.05 then
+		if (now - (State.CoinLastTouchTick or 0)) >= 0.03 then
 			State.CoinLastTouchTick = now
 			State.CoinTouchAttempts = (State.CoinTouchAttempts or 0) + 1
 			TouchCoinWithBody(char, hrp, targetCoin)
 		end
 
-		if not IsCoinVisualActive(targetCoin) or (now - State.CoinReachedSinceTick) >= 0.15 then
+		if not IsCoinVisualActive(targetCoin)
+			or (now - State.CoinReachedSinceTick) >= 0.05
+			or (State.CoinTouchAttempts or 0) >= 3 then
 			local prevCoin = targetCoin
 			ClearLockedCoinState()
-
-			local nextCoin = FindNearestCoinVisual(nextPos, prevCoin)
+			local nextCoin = FindNearestCoinVisual(nextPos, prevCoin) or FindNearestCoinVisual(nextPos, nil)
 			if nextCoin then
 				State.LockedCoinVisual = nextCoin
 			end
@@ -3242,19 +3266,15 @@ Fn.ShootAtMurderer = function()
 		return
 	end
 
-	if not Player.Character then
-		return
-	end
-
 	local char = Player.Character
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hum or hum.Health <= 0 then
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not hrp or not hum or hum.Health <= 0 then
 		return
 	end
 
-	local _, targetPart = FindMurdererShootTarget()
-	if not targetPart or not targetPart.Parent then
+	local targetPlayer, targetPart = FindPlayerWithKnife()
+	if not targetPlayer or not targetPart or not targetPart.Parent then
 		return
 	end
 
@@ -3264,21 +3284,21 @@ Fn.ShootAtMurderer = function()
 	end
 
 	if not equipped then
-		gunTool, equipped = WaitUntilGunEquipped(char, hum, gunTool, 0.25)
+		gunTool, equipped = WaitUntilGunEquipped(char, hum, gunTool, 0.3)
 		if not gunTool or not equipped then
 			return
 		end
+		RunService.Heartbeat:Wait()
 	end
 
-	local _, freshTargetPart = FindMurdererShootTarget()
-	local activePart = (freshTargetPart and freshTargetPart.Parent) and freshTargetPart or targetPart
-	local exactAimPos = GetExactMurdererAimPos(activePart)
-	if not exactAimPos then
+	local _, freshHitbox = FindPlayerWithKnife()
+	local activeHitbox = (freshHitbox and freshHitbox.Parent) and freshHitbox or targetPart
+	if not activeHitbox or not activeHitbox.Parent then
 		return
 	end
 
 	State.LastShootTick = tick()
-	FireGunAtPosition(gunTool, hrp, exactAimPos)
+	FireGunAtHitbox(gunTool, hrp, activeHitbox)
 end
 
 Fn.UpdateESP = function()
@@ -3450,7 +3470,7 @@ Connect(RunService.RenderStepped, function(dt)
 	local _, hasGunInHand = Fn.UpdateAimbotState(true)
 	if State.Aimbot.Enabled and hasGunInHand and Player.Character and currentCamera then
 		local myHRP = Player.Character:FindFirstChild("HumanoidRootPart")
-		local _, targetPart = FindMurdererShootTarget()
+		local _, targetPart = FindPlayerWithKnife()
 		if myHRP and targetPart then
 			local pivotPos = myHRP.Position + Vector3.new(0, 1.5, 0)
 			local currentDist = math.clamp((currentCamera.CFrame.Position - pivotPos).Magnitude, 3, 18)
