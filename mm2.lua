@@ -1877,48 +1877,11 @@ local function FindSheriffOrHeroTarget()
 	return nil, nil
 end
 
-local function IsCharacterAirborne(targetPart)
-	if not targetPart or not targetPart.Parent then
-		return false
-	end
-
-	local char = targetPart:FindFirstAncestorOfClass("Model")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if hum then
-		local state = hum:GetState()
-		if state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall then
-			return true
-		end
-	end
-
-	local vy = targetPart.AssemblyLinearVelocity.Y
-	return math.abs(vy) > 2
-end
-
-local function ComputePredictedTargetPosition(targetPart, originPos)
+local function GetExactMurdererAimPos(targetPart)
 	if not targetPart or not targetPart.Parent then
 		return nil
 	end
-
-	local currentPos = targetPart.Position
-	local vel = targetPart.AssemblyLinearVelocity or Vector3.zero
-	if vel.Magnitude < 1 and not IsCharacterAirborne(targetPart) then
-		return currentPos
-	end
-
-	local dist = originPos and (currentPos - originPos).Magnitude or 0
-	local travelTime = math.clamp(dist / 150, 0, 0.18)
-
-	local horizDelta = Vector3.new(vel.X * travelTime, 0, vel.Z * travelTime)
-	local vertDeltaY
-	if IsCharacterAirborne(targetPart) then
-		local gravity = Workspace.Gravity
-		vertDeltaY = (vel.Y * travelTime) - (0.5 * gravity * travelTime * travelTime)
-	else
-		vertDeltaY = vel.Y * travelTime
-	end
-
-	return currentPos + horizDelta + Vector3.new(0, vertDeltaY, 0)
+	return targetPart.Position
 end
 
 local function FindMurdererFlingTarget()
@@ -2751,9 +2714,13 @@ local function FireGunAtPosition(gunTool, hrp, aimPos)
 
 	local shootEvent = gunTool:FindFirstChild("Shoot", true)
 	if shootEvent and shootEvent:IsA("RemoteEvent") then
-		shootEvent:FireServer(originCFrame, targetCFrame)
+		pcall(function()
+			shootEvent:FireServer(originCFrame, targetCFrame)
+		end)
 	else
-		gunTool:Activate()
+		pcall(function()
+			gunTool:Activate()
+		end)
 	end
 end
 
@@ -2915,35 +2882,32 @@ end
 
 local function FindNearestCoinVisual(fromPos, excludePart)
 	local candidates = CollectCoinVisualParts()
-	local bestNearbyPart = nil
-	local bestNearbyDist = math.huge
+	local nearbyRadius = 30
+
+	local bestNearPart = nil
+	local bestNearDist = math.huge
+
 	local bestAnyPart = nil
 	local bestAnyDist = math.huge
 
-	local nearbyVerticalLimit = 7.5
-	local nearbyHorizontalLimit = 35
-
 	for _, part in ipairs(candidates) do
 		if IsCoinVisualActive(part) and part ~= excludePart then
-			local pos = part.Position
-			local delta = pos - fromPos
-			local dist = delta.Magnitude
-			local horizDist = Vector3.new(delta.X, 0, delta.Z).Magnitude
+			local dist = (part.Position - fromPos).Magnitude
 
 			if dist < bestAnyDist then
 				bestAnyDist = dist
 				bestAnyPart = part
 			end
 
-			if math.abs(delta.Y) <= nearbyVerticalLimit and horizDist <= nearbyHorizontalLimit and dist < bestNearbyDist then
-				bestNearbyDist = dist
-				bestNearbyPart = part
+			if dist <= nearbyRadius and dist < bestNearDist then
+				bestNearDist = dist
+				bestNearPart = part
 			end
 		end
 	end
 
-	if bestNearbyPart then
-		return bestNearbyPart, bestNearbyDist
+	if bestNearPart then
+		return bestNearPart, bestNearDist
 	end
 
 	if bestAnyPart then
@@ -2957,17 +2921,13 @@ local function FindNearestCoinVisual(fromPos, excludePart)
 	return nil, math.huge
 end
 
-local function BuildFlightCFrame(currentPos, targetPos, currentCFrame, dt)
-	local toTarget = Vector3.new(targetPos.X - currentPos.X, 0, targetPos.Z - currentPos.Z)
-	if toTarget.Magnitude <= 0.35 or not currentCFrame then
-		return CFrame.new(currentPos) * ((currentCFrame and (currentCFrame - currentCFrame.Position)) or CFrame.identity)
+local function FaceCoinCFrame(nextPos, goalPos)
+	local flatLookTarget = Vector3.new(goalPos.X, nextPos.Y, goalPos.Z)
+	local horizDelta = Vector3.new(goalPos.X - nextPos.X, 0, goalPos.Z - nextPos.Z)
+	if horizDelta.Magnitude < 0.05 then
+		return CFrame.new(nextPos)
 	end
-
-	local desiredRot = CFrame.lookAt(Vector3.zero, toTarget.Unit)
-	local currentRot = currentCFrame - currentCFrame.Position
-	local alpha = math.clamp((dt or (1 / 60)) * 14, 0, 1)
-
-	return CFrame.new(currentPos) * currentRot:Lerp(desiredRot, alpha)
+	return CFrame.lookAt(nextPos, flatLookTarget)
 end
 
 local function TouchCoinWithBody(char, hrp, coinVisual)
@@ -3088,9 +3048,15 @@ local function UpdateCoinAutoFarm(dt)
 		nextPos = currentPos + (toCoin.Unit * maxStep)
 	end
 
-	hrp.CFrame = BuildFlightCFrame(nextPos, goalPos, hrp.CFrame, stepDt)
+	hrp.CFrame = FaceCoinCFrame(nextPos, goalPos)
 	ZeroCharacterMomentum(char, hrp)
 	DisableCharacterAnimationsForFarm(char, hum)
+
+	for _, nearbyCoin in ipairs(CollectCoinVisualParts()) do
+		if IsCoinVisualActive(nearbyCoin) and (nearbyCoin.Position - nextPos).Magnitude <= 4.5 then
+			TouchCoinWithBody(char, hrp, nearbyCoin)
+		end
+	end
 
 	if reached then
 		local now = tick()
@@ -3098,13 +3064,13 @@ local function UpdateCoinAutoFarm(dt)
 			State.CoinReachedSinceTick = now
 		end
 
-		if (now - (State.CoinLastTouchTick or 0)) >= 0.08 then
+		if (now - (State.CoinLastTouchTick or 0)) >= 0.05 then
 			State.CoinLastTouchTick = now
 			State.CoinTouchAttempts = (State.CoinTouchAttempts or 0) + 1
 			TouchCoinWithBody(char, hrp, targetCoin)
 		end
 
-		if not IsCoinVisualActive(targetCoin) or (now - State.CoinReachedSinceTick) >= 0.45 then
+		if not IsCoinVisualActive(targetCoin) or (now - State.CoinReachedSinceTick) >= 0.15 then
 			local prevCoin = targetCoin
 			ClearLockedCoinState()
 
@@ -3272,29 +3238,47 @@ SpawnTracked(function()
 end)
 
 Fn.ShootAtMurderer = function()
-	if tick() - State.LastShootTick < 0.35 then return end
+	if not State.Alive or tick() - State.LastShootTick < 0.35 then
+		return
+	end
 
-	if not Player.Character then return end
+	if not Player.Character then
+		return
+	end
+
 	local char = Player.Character
 	local hrp = char:FindFirstChild("HumanoidRootPart")
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hum or hum.Health <= 0 then return end
-
-	local gunTool, equipped = FindGunTool()
-	if not gunTool then return end
-
-	if not equipped then
-		gunTool, equipped = WaitUntilGunEquipped(char, hum, gunTool, 0.25)
-		if not gunTool or not equipped then return end
+	if not hrp or not hum or hum.Health <= 0 then
+		return
 	end
 
 	local _, targetPart = FindMurdererShootTarget()
-	if not targetPart or not targetPart.Parent then return end
+	if not targetPart or not targetPart.Parent then
+		return
+	end
+
+	local gunTool, equipped = FindGunTool()
+	if not gunTool then
+		return
+	end
+
+	if not equipped then
+		gunTool, equipped = WaitUntilGunEquipped(char, hum, gunTool, 0.25)
+		if not gunTool or not equipped then
+			return
+		end
+	end
+
+	local _, freshTargetPart = FindMurdererShootTarget()
+	local activePart = (freshTargetPart and freshTargetPart.Parent) and freshTargetPart or targetPart
+	local exactAimPos = GetExactMurdererAimPos(activePart)
+	if not exactAimPos then
+		return
+	end
 
 	State.LastShootTick = tick()
-	local originCFrame = GetGunRaycastOrigin(gunTool, hrp)
-	local liveAimPos = ComputePredictedTargetPosition(targetPart, originCFrame.Position) or targetPart.Position
-	FireGunAtPosition(gunTool, hrp, liveAimPos)
+	FireGunAtPosition(gunTool, hrp, exactAimPos)
 end
 
 Fn.UpdateESP = function()
