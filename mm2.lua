@@ -149,6 +149,9 @@ local State = {
 	CoinFarmMassless = {},
 	CoinFarmAnimateDisabled = nil,
 	LockedCoinVisual = nil,
+	CoinTouchAttempts = 0,
+	CoinLastTouchTick = 0,
+	CoinReachedSinceTick = nil,
 	FlingPhase = 0,
 	LastKnifeEquipTick = 0,
 	LastKnifeAttackTick = 0,
@@ -210,6 +213,7 @@ local UI = {
 	RoundRolesCache = {},
 	HeroPlayers = {},
 	TrackedDrops = {},
+	WatchedCoinVisuals = {},
 	ToggleRecords = {},
 	AccordionRecords = {},
 	ActionButtonRecords = {},
@@ -418,6 +422,10 @@ local function ResetForNewMap()
 	table.clear(UI.RoundRolesCache)
 	table.clear(UI.HeroPlayers)
 	table.clear(UI.TrackedDrops)
+	State.LockedCoinVisual = nil
+	State.CoinTouchAttempts = 0
+	State.CoinLastTouchTick = 0
+	State.CoinReachedSinceTick = nil
 	ClearAllESP()
 end
 
@@ -544,6 +552,7 @@ local function Cleanup()
 	end
 	table.clear(UI.Connections)
 
+	table.clear(UI.WatchedCoinVisuals)
 	ClearAllESP()
 
 	if UI.GUI then
@@ -1868,20 +1877,48 @@ local function FindSheriffOrHeroTarget()
 	return nil, nil
 end
 
+local function IsCharacterAirborne(targetPart)
+	if not targetPart or not targetPart.Parent then
+		return false
+	end
+
+	local char = targetPart:FindFirstAncestorOfClass("Model")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		local state = hum:GetState()
+		if state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall then
+			return true
+		end
+	end
+
+	local vy = targetPart.AssemblyLinearVelocity.Y
+	return math.abs(vy) > 2
+end
+
 local function ComputePredictedTargetPosition(targetPart, originPos)
 	if not targetPart or not targetPart.Parent then
 		return nil
 	end
 
 	local currentPos = targetPart.Position
-	local vel = targetPart.AssemblyLinearVelocity
-	if not vel or vel.Magnitude < 1 then
+	local vel = targetPart.AssemblyLinearVelocity or Vector3.zero
+	if vel.Magnitude < 1 and not IsCharacterAirborne(targetPart) then
 		return currentPos
 	end
 
 	local dist = originPos and (currentPos - originPos).Magnitude or 0
-	local leadTime = math.clamp(dist / 160, 0, 0.12)
-	return currentPos + (vel * leadTime)
+	local travelTime = math.clamp(dist / 150, 0, 0.18)
+
+	local horizDelta = Vector3.new(vel.X * travelTime, 0, vel.Z * travelTime)
+	local vertDeltaY
+	if IsCharacterAirborne(targetPart) then
+		local gravity = Workspace.Gravity
+		vertDeltaY = (vel.Y * travelTime) - (0.5 * gravity * travelTime * travelTime)
+	else
+		vertDeltaY = vel.Y * travelTime
+	end
+
+	return currentPos + horizDelta + Vector3.new(0, vertDeltaY, 0)
 end
 
 local function FindMurdererFlingTarget()
@@ -2355,6 +2392,9 @@ end
 
 Fn.StopCoinFarmFlight = function()
 	State.LockedCoinVisual = nil
+	State.CoinTouchAttempts = 0
+	State.CoinLastTouchTick = 0
+	State.CoinReachedSinceTick = nil
 	State.FlingPhase = 0
 	State.KillAllAnchorCFrame = nil
 	State.LastKnifeAttackTick = 0
@@ -2764,13 +2804,71 @@ local function UpdateFlingMurderer(char, hrp, hum, dt)
 	return true
 end
 
+local function ClearLockedCoinState()
+	State.LockedCoinVisual = nil
+	State.CoinTouchAttempts = 0
+	State.CoinLastTouchTick = 0
+	State.CoinReachedSinceTick = nil
+end
+
+local function OnCoinVisualRemoved(coinPart)
+	if not coinPart then return end
+	if UI.WatchedCoinVisuals[coinPart] then
+		for _, conn in ipairs(UI.WatchedCoinVisuals[coinPart]) do
+			if conn.Connected then
+				conn:Disconnect()
+			end
+		end
+		UI.WatchedCoinVisuals[coinPart] = nil
+	end
+
+	if State.LockedCoinVisual == coinPart then
+		ClearLockedCoinState()
+	end
+end
+
+local function WatchCoinVisualRemoval(coinPart)
+	if not coinPart or typeof(coinPart) ~= "Instance" or not coinPart:IsA("BasePart") then
+		return
+	end
+	if UI.WatchedCoinVisuals[coinPart] then
+		return
+	end
+
+	local conns = {}
+	table.insert(conns, coinPart.Destroying:Connect(function()
+		OnCoinVisualRemoved(coinPart)
+	end))
+	table.insert(conns, coinPart.AncestryChanged:Connect(function(_, parent)
+		if not parent or not coinPart:IsDescendantOf(Workspace) then
+			OnCoinVisualRemoved(coinPart)
+		end
+	end))
+
+	UI.WatchedCoinVisuals[coinPart] = conns
+end
+
+Connect(Workspace.DescendantRemoving, function(descendant)
+	if descendant and descendant:IsA("BasePart") and descendant.Name == "CoinVisual" then
+		OnCoinVisualRemoved(descendant)
+	end
+end)
+
 local function IsCoinVisualActive(part)
-	return part ~= nil
-		and typeof(part) == "Instance"
-		and part:IsA("BasePart")
-		and part.Name == "CoinVisual"
-		and part.Parent ~= nil
-		and part:IsDescendantOf(Workspace)
+	if part == nil
+		or typeof(part) ~= "Instance"
+		or not part:IsA("BasePart")
+		or part.Name ~= "CoinVisual"
+		or part.Parent == nil
+		or not part:IsDescendantOf(Workspace) then
+		if part then
+			OnCoinVisualRemoved(part)
+		end
+		return false
+	end
+
+	WatchCoinVisualRemoval(part)
+	return true
 end
 
 local function GetCoinVisualFromServer(coinObj)
@@ -2778,6 +2876,7 @@ local function GetCoinVisualFromServer(coinObj)
 		return nil
 	end
 	if coinObj:IsA("BasePart") and coinObj.Name == "CoinVisual" then
+		WatchCoinVisualRemoval(coinObj)
 		return coinObj
 	end
 	local visual = coinObj:FindFirstChild("CoinVisual") or coinObj:FindFirstChild("CoinVisual", true)
@@ -2799,6 +2898,7 @@ local function CollectCoinVisualParts()
 				or (parentModelOrFolder.Name == "CoinContainer")
 			if isValidCoin and not seen[obj] then
 				seen[obj] = true
+				WatchCoinVisualRemoval(obj)
 				table.insert(parts, obj)
 			end
 		elseif obj.Name == "Coin_Server" then
@@ -2815,21 +2915,39 @@ end
 
 local function FindNearestCoinVisual(fromPos, excludePart)
 	local candidates = CollectCoinVisualParts()
-	local bestPart = nil
-	local bestDist = math.huge
+	local bestNearbyPart = nil
+	local bestNearbyDist = math.huge
+	local bestAnyPart = nil
+	local bestAnyDist = math.huge
+
+	local nearbyVerticalLimit = 7.5
+	local nearbyHorizontalLimit = 35
 
 	for _, part in ipairs(candidates) do
 		if IsCoinVisualActive(part) and part ~= excludePart then
-			local dist = (part.Position - fromPos).Magnitude
-			if dist < bestDist then
-				bestDist = dist
-				bestPart = part
+			local pos = part.Position
+			local delta = pos - fromPos
+			local dist = delta.Magnitude
+			local horizDist = Vector3.new(delta.X, 0, delta.Z).Magnitude
+
+			if dist < bestAnyDist then
+				bestAnyDist = dist
+				bestAnyPart = part
+			end
+
+			if math.abs(delta.Y) <= nearbyVerticalLimit and horizDist <= nearbyHorizontalLimit and dist < bestNearbyDist then
+				bestNearbyDist = dist
+				bestNearbyPart = part
 			end
 		end
 	end
 
-	if bestPart then
-		return bestPart, bestDist
+	if bestNearbyPart then
+		return bestNearbyPart, bestNearbyDist
+	end
+
+	if bestAnyPart then
+		return bestAnyPart, bestAnyDist
 	end
 
 	if excludePart and IsCoinVisualActive(excludePart) then
@@ -2839,12 +2957,17 @@ local function FindNearestCoinVisual(fromPos, excludePart)
 	return nil, math.huge
 end
 
-local function BuildFlightCFrame(currentPos, targetPos)
-	local flatLook = Vector3.new(targetPos.X - currentPos.X, 0, targetPos.Z - currentPos.Z)
-	if flatLook.Magnitude > 0.001 then
-		return CFrame.lookAt(currentPos, currentPos + flatLook.Unit)
+local function BuildFlightCFrame(currentPos, targetPos, currentCFrame, dt)
+	local toTarget = Vector3.new(targetPos.X - currentPos.X, 0, targetPos.Z - currentPos.Z)
+	if toTarget.Magnitude <= 0.35 or not currentCFrame then
+		return CFrame.new(currentPos) * ((currentCFrame and (currentCFrame - currentCFrame.Position)) or CFrame.identity)
 	end
-	return CFrame.new(currentPos)
+
+	local desiredRot = CFrame.lookAt(Vector3.zero, toTarget.Unit)
+	local currentRot = currentCFrame - currentCFrame.Position
+	local alpha = math.clamp((dt or (1 / 60)) * 14, 0, 1)
+
+	return CFrame.new(currentPos) * currentRot:Lerp(desiredRot, alpha)
 end
 
 local function TouchCoinWithBody(char, hrp, coinVisual)
@@ -2902,7 +3025,7 @@ local function UpdateCoinAutoFarm(dt)
 	CaptureInitialCharacterState(char, hum)
 
 	if IsCoinBagFull() then
-		State.LockedCoinVisual = nil
+		ClearLockedCoinState()
 		DisableFullCoinFarmNoClip(char, hum)
 
 		if TryKillAllWhenFullBag(char, hrp, hum) then
@@ -2928,10 +3051,13 @@ local function UpdateCoinAutoFarm(dt)
 	if not IsCoinVisualActive(targetCoin) then
 		targetCoin = FindNearestCoinVisual(currentPos, nil)
 		State.LockedCoinVisual = targetCoin
+		State.CoinTouchAttempts = 0
+		State.CoinLastTouchTick = 0
+		State.CoinReachedSinceTick = nil
 	end
 
 	if not IsCoinVisualActive(targetCoin) then
-		State.LockedCoinVisual = nil
+		ClearLockedCoinState()
 		if State.CoinFarmActive then
 			DisableFullCoinFarmNoClip(char, hum)
 			ZeroCharacterMomentum(char, hrp)
@@ -2949,30 +3075,46 @@ local function UpdateCoinAutoFarm(dt)
 	local speed = GetFarmSpeed()
 	local maxStep = speed * stepDt
 
-	local coinPos = targetCoin.Position
-	local toCoin = coinPos - currentPos
+	local goalPos = targetCoin.Position
+	local toCoin = goalPos - currentPos
 	local dist = toCoin.Magnitude
 	local reached = false
 	local nextPos
 
-	if dist <= maxStep or dist <= 1.2 then
-		nextPos = coinPos
+	if dist <= maxStep or dist <= 1.5 then
+		nextPos = goalPos
 		reached = true
 	else
 		nextPos = currentPos + (toCoin.Unit * maxStep)
 	end
 
-	hrp.CFrame = BuildFlightCFrame(nextPos, coinPos)
+	hrp.CFrame = BuildFlightCFrame(nextPos, goalPos, hrp.CFrame, stepDt)
 	ZeroCharacterMomentum(char, hrp)
 	DisableCharacterAnimationsForFarm(char, hum)
 
 	if reached then
-		TouchCoinWithBody(char, hrp, targetCoin)
-		State.LockedCoinVisual = nil
-		local nextCoin = FindNearestCoinVisual(nextPos, targetCoin)
-		if nextCoin then
-			State.LockedCoinVisual = nextCoin
+		local now = tick()
+		if not State.CoinReachedSinceTick then
+			State.CoinReachedSinceTick = now
 		end
+
+		if (now - (State.CoinLastTouchTick or 0)) >= 0.08 then
+			State.CoinLastTouchTick = now
+			State.CoinTouchAttempts = (State.CoinTouchAttempts or 0) + 1
+			TouchCoinWithBody(char, hrp, targetCoin)
+		end
+
+		if not IsCoinVisualActive(targetCoin) or (now - State.CoinReachedSinceTick) >= 0.45 then
+			local prevCoin = targetCoin
+			ClearLockedCoinState()
+
+			local nextCoin = FindNearestCoinVisual(nextPos, prevCoin)
+			if nextCoin then
+				State.LockedCoinVisual = nextCoin
+			end
+		end
+	else
+		State.CoinReachedSinceTick = nil
 	end
 end
 
