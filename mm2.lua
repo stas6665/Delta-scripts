@@ -4,7 +4,6 @@ local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local UIS = game:GetService("UserInputService")
-local Debris = game:GetService("Debris")
 
 local Player = Players.LocalPlayer
 local PlayerGui = Player:WaitForChild("PlayerGui")
@@ -1884,9 +1883,11 @@ local function UpdateHumanoidMotion(hum, char)
 		entry = {
 			LastPos = currentPos,
 			Vel = rawVel,
+			Accel = Vector3.zero,
 			LastTick = now,
 			LastState = state,
 			LastJumpTick = 0,
+			LastMoveDir = moveDir,
 			PeakY = currentPos.Y
 		}
 		MurdererHumanoidTracker[hum] = entry
@@ -1896,19 +1897,29 @@ local function UpdateHumanoidMotion(hum, char)
 	local dt = now - entry.LastTick
 	if dt > 0.0005 and dt < 0.25 then
 		local delta = currentPos - entry.LastPos
-		if delta.Magnitude < 40 then
+		if delta.Magnitude < 45 then
 			local measuredVel = delta / dt
-			local vx = (measuredVel.X * 0.75) + (rawVel.X * 0.25)
-			local vy = (measuredVel.Y * 0.75) + (rawVel.Y * 0.25)
-			local vz = (measuredVel.Z * 0.75) + (rawVel.Z * 0.25)
-			entry.Vel = Vector3.new(vx, vy, vz)
+			local newVel = Vector3.new(
+				(measuredVel.X * 0.75) + (rawVel.X * 0.25),
+				(measuredVel.Y * 0.75) + (rawVel.Y * 0.25),
+				(measuredVel.Z * 0.75) + (rawVel.Z * 0.25)
+			)
+			local measuredAccel = (newVel - entry.Vel) / dt
+			entry.Accel = Vector3.new(
+				math.clamp(measuredAccel.X, -200, 200),
+				math.clamp(measuredAccel.Y, -350, 350),
+				math.clamp(measuredAccel.Z, -200, 200)
+			)
+			entry.Vel = newVel
 		else
 			entry.Vel = rawVel
+			entry.Accel = Vector3.zero
 		end
 		entry.LastPos = currentPos
 		entry.LastTick = now
 	elseif dt >= 0.25 then
 		entry.Vel = rawVel
+		entry.Accel = Vector3.zero
 		entry.LastPos = currentPos
 		entry.LastTick = now
 	end
@@ -2954,19 +2965,36 @@ local function SampleLiveMurdererStrikePoint(originPos, targetPlayer, fallbackPa
 		end
 	end
 
-	if motionEntry and hum then
+	local v = vel or Vector3.zero
+	local a = (motionEntry and motionEntry.Accel) or Vector3.zero
+	local moveDir = (hum and hum.MoveDirection) or Vector3.zero
+	local distToTarget = (bestPos - originPos).Magnitude
+	local flightTime = math.clamp(distToTarget / 180, 0.004, 0.06)
+
+	local shiftX = (v.X * flightTime) + (a.X * flightTime * flightTime * 0.25) + (moveDir.X * 0.15)
+	local shiftZ = (v.Z * flightTime) + (a.Z * flightTime * flightTime * 0.25) + (moveDir.Z * 0.15)
+
+	local shiftY = 0
+	if hum then
 		local hState = hum:GetState()
-		if hState == Enum.HumanoidStateType.Jumping or hState == Enum.HumanoidStateType.Freefall then
-			local yShift = math.clamp((vel and vel.Y or 0) * 0.025, -2.5, 2.5)
-			bestPos = Vector3.new(bestPos.X, bestPos.Y + yShift, bestPos.Z)
+		if hState == Enum.HumanoidStateType.Jumping or hState == Enum.HumanoidStateType.Freefall or math.abs(v.Y) > 1.5 then
+			local g = Workspace.Gravity or 196.2
+			shiftY = (v.Y * flightTime) - (0.5 * g * flightTime * flightTime) + (a.Y * flightTime * flightTime * 0.2)
+			shiftY = math.clamp(shiftY, -2.5, 2.5)
 		end
 	end
+
+	local finalPos = Vector3.new(
+		bestPos.X + math.clamp(shiftX, -2.2, 2.2),
+		bestPos.Y + shiftY,
+		bestPos.Z + math.clamp(shiftZ, -2.2, 2.2)
+	)
 
 	if bestPart and bestPart.Parent then
 		TrackTargetMotion(activePlayer, bestPart)
 	end
 
-	return bestPos, bestPart, activePlayer
+	return finalPos, bestPart, activePlayer
 end
 
 local function GetAccurateTargetCFrame(hrp, targetPlayer, targetPart)
@@ -2992,69 +3020,6 @@ local function DoesSegmentPassNearTarget(startPos, endPos, targetChar, radius)
 	end
 
 	return false
-end
-
-local function SpawnInstantBeam(gunTool, startPos, endPos)
-	local p0 = Instance.new("Part")
-	p0.Name = "ShotBeamStart"
-	p0.Transparency = 1
-	p0.Anchored = true
-	p0.CanCollide = false
-	p0.CanQuery = false
-	p0.CanTouch = false
-	p0.Size = Vector3.new(0.05, 0.05, 0.05)
-	p0.CFrame = CFrame.new(startPos)
-	local a0 = Instance.new("Attachment", p0)
-	p0.Parent = Workspace
-
-	local p1 = Instance.new("Part")
-	p1.Name = "ShotBeamEnd"
-	p1.Transparency = 1
-	p1.Anchored = true
-	p1.CanCollide = false
-	p1.CanQuery = false
-	p1.CanTouch = false
-	p1.Size = Vector3.new(0.05, 0.05, 0.05)
-	p1.CFrame = CFrame.new(endPos)
-	local a1 = Instance.new("Attachment", p1)
-	p1.Parent = Workspace
-
-	local beam = nil
-	if gunTool then
-		local customBeam = gunTool:FindFirstChild("CustomBeam", true)
-		if customBeam and customBeam:IsA("Beam") then
-			beam = customBeam:Clone()
-		end
-	end
-
-	if not beam then
-		beam = Instance.new("Beam")
-		beam.Width0 = 0.22
-		beam.Width1 = 0.22
-		beam.LightEmission = 0.75
-		beam.LightInfluence = 0
-		beam.Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.1),
-			NumberSequenceKeypoint.new(1, 0.1)
-		})
-	end
-
-	beam.Attachment0 = a0
-	beam.Attachment1 = a1
-	beam.FaceCamera = true
-	beam.Parent = p0
-
-	task.delay(0.06, function()
-		if beam and beam.Parent then
-			TweenService:Create(beam, TweenInfo.new(0.12, Enum.EasingStyle.Linear), {
-				Width0 = 0,
-				Width1 = 0
-			}):Play()
-		end
-	end)
-
-	Debris:AddItem(p0, 0.2)
-	Debris:AddItem(p1, 0.2)
 end
 
 local function FireGunAtHitbox(gunTool, hrp, targetPlayer, targetPart)
@@ -3083,12 +3048,10 @@ local function FireGunAtHitbox(gunTool, hrp, targetPlayer, targetPart)
 		pcall(function()
 			shootEvent:FireServer(originCFrame, aimLookCFrame)
 		end)
-		SpawnInstantBeam(gunTool, startPos, livePos)
 	else
 		pcall(function()
 			gunTool:Activate()
 		end)
-		SpawnInstantBeam(gunTool, startPos, livePos)
 	end
 
 	if activePlayer and activePlayer.Character then
