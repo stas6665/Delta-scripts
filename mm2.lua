@@ -241,6 +241,8 @@ local MotionTracker = {}
 local MurdererHumanoidTracker = {}
 local CoinFarmNoClipSaved = {}
 local CoinFarmNoClipActive = false
+local FlingCollisionSaved = {}
+local FlingCollisionActive = false
 local CurrentTargetCoinVisual = nil
 
 local SilentAimState = {
@@ -268,6 +270,27 @@ end
 
 local function DelayTracked(delaySeconds, fn)
 	return TrackThread(task.delay(delaySeconds, fn))
+end
+
+local function SafeGetCollisionGroup(part)
+	if not part or typeof(part) ~= "Instance" or not part:IsA("BasePart") then
+		return nil
+	end
+	local ok, groupName = pcall(function()
+		return part.CollisionGroup
+	end)
+	return (ok and type(groupName) == "string") and groupName or nil
+end
+
+local function SafeSetCollisionGroup(part, groupName)
+	if not part or typeof(part) ~= "Instance" or not part:IsA("BasePart") or type(groupName) ~= "string" then
+		return
+	end
+	pcall(function()
+		if part.CollisionGroup ~= groupName then
+			part.CollisionGroup = groupName
+		end
+	end)
 end
 
 local function GetFarmSpeed()
@@ -409,6 +432,68 @@ local function RestoreOriginalState(char, hum)
 	end
 end
 
+local function RestoreFlingCollision(char)
+	char = char or Player.Character
+	for part, saved in pairs(FlingCollisionSaved) do
+		if part and part.Parent then
+			part.CanCollide = saved.CanCollide
+			if saved.CollisionGroup then
+				SafeSetCollisionGroup(part, saved.CollisionGroup)
+			end
+		end
+	end
+	table.clear(FlingCollisionSaved)
+
+	if char then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+				part.CanCollide = true
+			end
+		end
+	end
+
+	FlingCollisionActive = false
+end
+
+local function SyncFlingCollisionWithTarget(char, targetChar)
+	if not char or not char.Parent then
+		RestoreFlingCollision(nil)
+		return
+	end
+
+	if not FlingCollisionActive or next(FlingCollisionSaved) == nil then
+		table.clear(FlingCollisionSaved)
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				FlingCollisionSaved[part] = {
+					CanCollide = part.CanCollide,
+					CollisionGroup = SafeGetCollisionGroup(part)
+				}
+			end
+		end
+		FlingCollisionActive = true
+	end
+
+	local targetGroup = nil
+	if targetChar and targetChar.Parent then
+		local refPart = targetChar:FindFirstChild("HumanoidRootPart")
+			or targetChar:FindFirstChild("UpperTorso")
+			or targetChar:FindFirstChild("Torso")
+			or targetChar:FindFirstChild("Head")
+			or targetChar:FindFirstChildWhichIsA("BasePart")
+		targetGroup = SafeGetCollisionGroup(refPart)
+	end
+
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			if targetGroup then
+				SafeSetCollisionGroup(part, targetGroup)
+			end
+			part.CanCollide = true
+		end
+	end
+end
+
 local function RestoreCharacterCollision(char)
 	for part, prevCanCollide in pairs(CoinFarmNoClipSaved) do
 		if part and part.Parent then
@@ -501,6 +586,7 @@ local function ResetForNewMap()
 	table.clear(MurdererHumanoidTracker)
 	CurrentTargetCoinVisual = nil
 	SetCharacterFlightNoClip(Player.Character, false)
+	RestoreFlingCollision(Player.Character)
 	ClearAllESP()
 end
 
@@ -604,6 +690,7 @@ local function Cleanup()
 	end
 
 	if Player.Character then
+		RestoreFlingCollision(Player.Character)
 		RestoreCharacterCollision(Player.Character)
 		RestoreOriginalState(Player.Character, Player.Character:FindFirstChildOfClass("Humanoid"))
 	else
@@ -1670,11 +1757,15 @@ if Player.Character then
 	RestoreOriginalState(initChar, initHum)
 end
 
+local function IsGunItem(item)
+	return item and item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true)
+end
+
 local function GetGunState()
 	local char = Player.Character
 	if char then
 		for _, item in ipairs(char:GetChildren()) do
-			if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
+			if IsGunItem(item) then
 				return "Equipped", item
 			end
 		end
@@ -1683,7 +1774,7 @@ local function GetGunState()
 	local backpack = Player:FindFirstChildOfClass("Backpack")
 	if backpack then
 		for _, item in ipairs(backpack:GetChildren()) do
-			if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
+			if IsGunItem(item) then
 				return "Backpack", item
 			end
 		end
@@ -1693,61 +1784,74 @@ local function GetGunState()
 end
 
 local function FindGunTool()
-	if not Player.Character then return nil, false end
-	for _, item in ipairs(Player.Character:GetChildren()) do
-		if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
-			return item, true
+	if Player.Character then
+		for _, item in ipairs(Player.Character:GetChildren()) do
+			if IsGunItem(item) then
+				return item, true, true
+			end
 		end
 	end
 
 	local backpack = Player:FindFirstChildOfClass("Backpack")
 	if backpack then
 		for _, item in ipairs(backpack:GetChildren()) do
-			if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
-				return item, false
+			if IsGunItem(item) then
+				return item, false, true
 			end
 		end
 	end
 
-	return nil, false
+	return nil, false, false
 end
 
-local function WaitUntilGunEquipped(char, hum, gunTool, timeoutSec)
-	if not char or not hum or not gunTool then
-		return gunTool, false
+local function EnsureGunEquipped(char, hum)
+	if not char or not char.Parent or not hum or not hum.Parent or hum.Health <= 0 then
+		return nil, false
 	end
 
-	if gunTool.Parent == char then
+	local gunTool, isEquipped, found = FindGunTool()
+	if not found or not gunTool then
+		return nil, false
+	end
+
+	if isEquipped and gunTool.Parent == char then
 		return gunTool, true
 	end
 
 	State.LastEquipTick = tick()
-	hum:EquipTool(gunTool)
+	pcall(function()
+		hum:EquipTool(gunTool)
+	end)
 
 	if gunTool.Parent == char then
 		return gunTool, true
 	end
 
-	local deadline = os.clock() + (timeoutSec or 0.25)
-	while State.Alive and gunTool.Parent ~= char and os.clock() < deadline do
-		if hum.Health <= 0 or not gunTool.Parent then
-			break
-		end
-		RunService.Heartbeat:Wait()
+	RunService.RenderStepped:Wait()
+
+	if not State.Alive or not char.Parent or hum.Health <= 0 or not gunTool.Parent then
+		return nil, false
 	end
 
 	if gunTool.Parent == char then
 		return gunTool, true
 	end
 
-	local currentGun, isEquipped = FindGunTool()
-	return currentGun, isEquipped
+	pcall(function()
+		gunTool.Parent = char
+	end)
+
+	if gunTool.Parent == char then
+		return gunTool, true
+	end
+
+	return gunTool, false
 end
 
 local function HasGun(p)
 	if p.Character then
 		for _, item in ipairs(p.Character:GetChildren()) do
-			if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
+			if IsGunItem(item) then
 				return true
 			end
 		end
@@ -1755,7 +1859,7 @@ local function HasGun(p)
 	local backpack = p:FindFirstChildOfClass("Backpack")
 	if backpack then
 		for _, item in ipairs(backpack:GetChildren()) do
-			if item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true) then
+			if IsGunItem(item) then
 				return true
 			end
 		end
@@ -1894,11 +1998,11 @@ local function GetMurdererRootPart(hum, char)
 		return nil
 	end
 
-	local part = (hum and hum.RootPart)
+	local part = char:FindFirstChild("Head")
+		or (hum and hum.RootPart)
 		or char:FindFirstChild("HumanoidRootPart")
 		or char:FindFirstChild("UpperTorso")
 		or char:FindFirstChild("Torso")
-		or char:FindFirstChild("Head")
 
 	if part and part:IsA("BasePart") and part.Parent then
 		return part
@@ -2016,22 +2120,31 @@ local function UpdateSilentMurdererTracking()
 	return targetPlayer, rootPart, exactPos
 end
 
-local function GetExactMurdererHitbox()
-	local _, rootPart, exactPos = UpdateSilentMurdererTracking()
-	if rootPart and rootPart.Parent and exactPos then
-		return exactPos, rootPart, SilentAimState.TargetPlayer
+local function GetMurdererAimTarget()
+	local targetPlayer, targetPart, exactPos = UpdateSilentMurdererTracking()
+	if targetPlayer and targetPart and targetPart.Parent and exactPos then
+		return targetPlayer, targetPart, exactPos
 	end
 
 	if SilentAimState.TargetPart and SilentAimState.TargetPart.Parent then
 		local pos = SilentAimState.TargetPart.Position
-		return pos, SilentAimState.TargetPart, SilentAimState.TargetPlayer
+		return SilentAimState.TargetPlayer, SilentAimState.TargetPart, pos
+	end
+
+	return nil, nil, nil
+end
+
+local function GetExactMurdererHitbox()
+	local targetPlayer, targetPart, exactPos = GetMurdererAimTarget()
+	if targetPart and targetPart.Parent and exactPos then
+		return exactPos, targetPart, targetPlayer
 	end
 
 	return nil, nil, nil
 end
 
 local function FindPlayerWithKnife()
-	local targetPlayer, targetPart = GetExactMurdererHitbox()
+	local targetPlayer, targetPart = GetMurdererAimTarget()
 	return targetPlayer, targetPart
 end
 
@@ -2106,20 +2219,50 @@ local function GetFlingRootPart(character)
 	return character:FindFirstChild("UpperTorso")
 		or character:FindFirstChild("Torso")
 		or character:FindFirstChild("Head")
+		or character:FindFirstChildWhichIsA("BasePart")
+end
+
+local function GetTargetBoundsScale(targetChar, targetPart)
+	local maxExtent = 3.0
+	if targetChar and targetChar.Parent then
+		local ok, extents = pcall(function()
+			return targetChar:GetExtentsSize()
+		end)
+		if ok and typeof(extents) == "Vector3" then
+			maxExtent = math.max(extents.X, extents.Y, extents.Z, 2.0)
+		end
+	end
+	if targetPart and targetPart:IsA("BasePart") then
+		local pSize = targetPart.Size
+		maxExtent = math.max(maxExtent, pSize.X, pSize.Y, pSize.Z)
+	end
+	return math.clamp(maxExtent / 4.5, 0.5, 8.0)
 end
 
 local function PulseTouchWithTarget(char, targetChar)
 	if typeof(firetouchinterest) ~= "function" or not char or not targetChar then
 		return
 	end
-	local myRoot = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
-	local enemyRoot = targetChar:FindFirstChild("HumanoidRootPart") or targetChar:FindFirstChildWhichIsA("BasePart")
-	if myRoot and enemyRoot then
-		pcall(function()
-			firetouchinterest(myRoot, enemyRoot, 0)
-			firetouchinterest(myRoot, enemyRoot, 1)
-		end)
+	local myParts = {}
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			table.insert(myParts, part)
+		end
 	end
+	local enemyParts = {}
+	for _, part in ipairs(targetChar:GetDescendants()) do
+		if part:IsA("BasePart") and (part.CanCollide or part.Name == "HumanoidRootPart" or part.Name == "Torso" or part.Name == "UpperTorso" or part.Name == "Head") then
+			table.insert(enemyParts, part)
+		end
+	end
+	pcall(function()
+		for _, mPart in ipairs(myParts) do
+			for _, ePart in ipairs(enemyParts) do
+				firetouchinterest(mPart, ePart, 0)
+				firetouchinterest(mPart, ePart, 1)
+			end
+		end
+	end)
 end
 
 local function GetGunOriginFromScanner(gunTool, hrp)
@@ -2130,8 +2273,12 @@ local function GetGunOriginFromScanner(gunTool, hrp)
 		if attach and attach:IsA("Attachment") then
 			return attach.WorldCFrame
 		end
+		local handle = gunTool:FindFirstChild("Handle")
+		if handle and handle:IsA("BasePart") then
+			return handle.CFrame
+		end
 	end
-	if hrp then
+	if hrp and hrp:IsA("BasePart") then
 		return hrp.CFrame
 	end
 	return CFrame.identity
@@ -2341,14 +2488,10 @@ local function ZeroCharacterMomentum(char, hrp, includeAllParts)
 	end
 end
 
-local function PrepareCharacterForDownwardFling(char, hrp, hum)
+local function PrepareCharacterForDownwardFling(char, hrp, hum, targetChar)
 	CaptureInitialCharacterState(char, hum)
 	SetCharacterFlightNoClip(char, false)
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") then
-			part.CanCollide = true
-		end
-	end
+	SyncFlingCollisionWithTarget(char, targetChar)
 	if hum then
 		hum.AutoRotate = false
 		hum.PlatformStand = false
@@ -2362,21 +2505,28 @@ end
 
 local function ApplyDownwardPushAgainstTarget(char, hrp, targetChar, targetPart, dt)
 	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
-	State.FlingPhase = (State.FlingPhase + stepDt * 220) % (math.pi * 2)
+	State.FlingPhase = (State.FlingPhase + stepDt * 240) % (math.pi * 2)
 
+	local scale = GetTargetBoundsScale(targetChar, targetPart)
 	local targetVel = targetPart.AssemblyLinearVelocity or Vector3.zero
 	local leadPos = targetPart.Position + (targetVel * 0.05)
 
+	local orbitRadius = math.clamp(0.45 * scale, 0.3, 4.5)
+	local yOffset = math.clamp((targetPart.Size.Y * 0.5) + (1.25 * scale), 1.4, 14.0)
+
 	local strikePos = Vector3.new(
-		leadPos.X + math.cos(State.FlingPhase) * 0.35,
-		leadPos.Y + 1.85,
-		leadPos.Z + math.sin(State.FlingPhase) * 0.35
+		leadPos.X + math.cos(State.FlingPhase) * orbitRadius,
+		leadPos.Y + yOffset,
+		leadPos.Z + math.sin(State.FlingPhase) * orbitRadius
 	)
 
 	local angle = State.FlingPhase
+	local downSpeed = math.clamp(1600 * scale, 1400, 9500)
+	local spinPower = math.clamp(32000 * scale, 25000, 180000)
+
 	hrp.CFrame = CFrame.new(strikePos) * CFrame.Angles(angle * 7, angle * 11, angle * 7)
-	hrp.AssemblyLinearVelocity = Vector3.new(0, -1400, 0)
-	hrp.AssemblyAngularVelocity = Vector3.new(25000, 35000, 25000)
+	hrp.AssemblyLinearVelocity = Vector3.new(0, -downSpeed, 0)
+	hrp.AssemblyAngularVelocity = Vector3.new(spinPower, spinPower * 1.35, spinPower)
 
 	PulseTouchWithTarget(char, targetChar)
 end
@@ -2395,7 +2545,7 @@ Fn.StartTargetedFling = function(mode)
 	State.FlingAction.Mode = mode
 	State.FlingAction.StartedAt = tick()
 	State.FlingAction.Phase = 0
-	PrepareCharacterForDownwardFling(char, hrp, hum)
+	PrepareCharacterForDownwardFling(char, hrp, hum, nil)
 end
 
 Fn.StopTargetedFling = function()
@@ -2409,6 +2559,7 @@ Fn.StopTargetedFling = function()
 	local char = Player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	RestoreFlingCollision(char)
 	if anchor and hrp and hrp.Parent then
 		hrp.CFrame = anchor
 		ZeroCharacterMomentum(char, hrp, false)
@@ -2445,7 +2596,7 @@ local function UpdateTargetedFling(char, hrp, hum, dt)
 		return false
 	end
 
-	PrepareCharacterForDownwardFling(char, hrp, hum)
+	PrepareCharacterForDownwardFling(char, hrp, hum, targetChar)
 	ApplyDownwardPushAgainstTarget(char, hrp, targetChar, targetPart, dt)
 
 	return true
@@ -2457,6 +2608,7 @@ Fn.StopCoinFarmFlight = function()
 	State.KillAllAnchorCFrame = nil
 	State.LastKnifeAttackTick = 0
 	local char = Player.Character
+	RestoreFlingCollision(char)
 	SetCharacterFlightNoClip(char, false)
 	if char then
 		ZeroCharacterMomentum(char, char:FindFirstChild("HumanoidRootPart"), false)
@@ -2474,6 +2626,7 @@ Fn.StopManualKillAll = function()
 	if not State.Farming.AutoFarmCoin and Fn.StopCoinFarmFlight then
 		Fn.StopCoinFarmFlight()
 	elseif Player.Character then
+		RestoreFlingCollision(Player.Character)
 		RestoreOriginalState(Player.Character, Player.Character:FindFirstChildOfClass("Humanoid"))
 	end
 end
@@ -2802,30 +2955,28 @@ local function TryKillAllWhenFullBag(char, hrp, hum)
 	return true
 end
 
-local function FireGunAtHitbox(gunTool, hrp, targetPlayer, targetPart)
+local function FireGunAtHitbox(gunTool, hrp, targetPlayer, targetPart, explicitPos)
 	if not gunTool or not gunTool.Parent or not hrp or not hrp.Parent then
 		return
 	end
 
-	local exactPos, exactPart = GetExactMurdererHitbox()
-	if not exactPos or not exactPart then
-		if targetPart and targetPart.Parent then
-			exactPos = targetPart.Position
-			exactPart = targetPart
-		else
-			return
-		end
+	local exactPos, exactPart = explicitPos, targetPart
+	if not exactPos or not exactPart or not exactPart.Parent then
+		_, exactPart, exactPos = GetMurdererAimTarget()
+	end
+
+	if not exactPos or not exactPart or not exactPart.Parent then
+		return
 	end
 
 	local originCFrame = GetGunOriginFromScanner(gunTool, hrp)
 	local startPos = originCFrame.Position
-	local dir = exactPos - startPos
-	if dir.Magnitude < 1e-4 then
+	if (exactPos - startPos).Magnitude < 1e-4 then
 		return
 	end
 
-	local aimCFrame = CFrame.lookAt(startPos, exactPos)
-	local targetHitCFrame = CFrame.new(exactPos) * (aimCFrame - aimCFrame.Position)
+	local targetHitCFrame = CFrame.new(exactPos)
+
 	local shootEvent = gunTool:FindFirstChild("Shoot")
 	if not (shootEvent and shootEvent:IsA("RemoteEvent")) then
 		shootEvent = gunTool:FindFirstChild("Shoot", true)
@@ -2835,34 +2986,22 @@ local function FireGunAtHitbox(gunTool, hrp, targetPlayer, targetPart)
 		pcall(function()
 			shootEvent:FireServer(originCFrame, targetHitCFrame)
 		end)
-	else
-		pcall(function()
-			gunTool:Activate()
-		end)
 	end
 end
 
-local function TryAutoShootMurdererWhenFullBag(_, _, hum)
+local function TryAutoShootMurdererWhenFullBag(char, hrp, hum)
 	if not State.Farming.ShootMurdererWhenFullBag then
 		return false
 	end
 
-	local _, targetPart = FindPlayerWithKnife()
-	if not targetPart or not targetPart.Parent then
+	local _, _, foundGun = FindGunTool()
+	if not foundGun then
 		return false
 	end
 
-	local gunTool, equipped = FindGunTool()
-	if not gunTool then
+	local _, targetPart, aimPos = GetMurdererAimTarget()
+	if not targetPart or not targetPart.Parent or not aimPos then
 		return false
-	end
-
-	if not equipped then
-		if tick() - State.LastEquipTick >= 0.2 then
-			State.LastEquipTick = tick()
-			hum:EquipTool(gunTool)
-		end
-		return true
 	end
 
 	if tick() - State.LastShootTick < 0.35 then
@@ -2883,7 +3022,7 @@ local function UpdateFlingMurderer(char, hrp, hum, dt)
 		return false
 	end
 
-	PrepareCharacterForDownwardFling(char, hrp, hum)
+	PrepareCharacterForDownwardFling(char, hrp, hum, targetPlayer.Character)
 	ApplyDownwardPushAgainstTarget(char, hrp, targetPlayer.Character, targetPart, dt)
 
 	return true
@@ -3240,51 +3379,41 @@ SpawnTracked(function()
 end)
 
 Fn.ShootAtMurderer = function()
-	if not State.Alive or tick() - State.LastShootTick < 0.25 then
+	if not State.Alive then
 		return
 	end
 
 	local char = Player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not hrp or not hum or hum.Health <= 0 then
+	if not char or not char.Parent or not hrp or not hrp.Parent or not hum or hum.Health <= 0 then
 		return
 	end
 
-	local targetPlayer, targetPart, exactPos = UpdateSilentMurdererTracking()
-	if not targetPlayer or not targetPart or not targetPart.Parent or not exactPos then
+	local _, _, foundGun = FindGunTool()
+	if not foundGun then
 		return
 	end
 
-	local gunTool, equipped = FindGunTool()
-	if not gunTool then
+	local gunTool, equipped = EnsureGunEquipped(char, hum)
+	if not gunTool or not equipped or gunTool.Parent ~= char then
 		return
-	end
-
-	if not equipped then
-		gunTool, equipped = WaitUntilGunEquipped(char, hum, gunTool, 0.25)
-		if not gunTool or not equipped then
-			return
-		end
-		RunService.Heartbeat:Wait()
 	end
 
 	char = Player.Character
 	hrp = char and char:FindFirstChild("HumanoidRootPart")
 	hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not hrp or not hum or hum.Health <= 0 or not gunTool or gunTool.Parent ~= char then
+	if not char or not char.Parent or not hrp or not hrp.Parent or not hum or hum.Health <= 0 then
 		return
 	end
 
-	local freshPlayer, freshPart = GetExactMurdererHitbox()
-	local activePlayer = (freshPlayer and freshPlayer.Parent) and freshPlayer or targetPlayer
-	local activePart = (freshPart and freshPart.Parent) and freshPart or targetPart
-	if not activePart or not activePart.Parent then
+	local activePlayer, activePart, aimPos = GetMurdererAimTarget()
+	if not activePlayer or not activePlayer.Parent or not activePart or not activePart.Parent or not aimPos then
 		return
 	end
 
 	State.LastShootTick = tick()
-	FireGunAtHitbox(gunTool, hrp, activePlayer, activePart)
+	FireGunAtHitbox(gunTool, hrp, activePlayer, activePart, aimPos)
 end
 
 Fn.UpdateESP = function()
@@ -3476,6 +3605,7 @@ local function SetupPlayer(p)
 		if p == Player then
 			CurrentTargetCoinVisual = nil
 			SetCharacterFlightNoClip(p.Character, false)
+			RestoreFlingCollision(p.Character)
 			if Fn.StopTargetedFling then Fn.StopTargetedFling() end
 			if Fn.StopManualKillAll then Fn.StopManualKillAll() end
 			if Fn.StopCoinFarmFlight then Fn.StopCoinFarmFlight() end
@@ -3488,6 +3618,7 @@ local function SetupPlayer(p)
 		if p == Player then
 			CurrentTargetCoinVisual = nil
 			SetCharacterFlightNoClip(newChar, false)
+			RestoreFlingCollision(newChar)
 			if Fn.StopTargetedFling then Fn.StopTargetedFling() end
 			if Fn.StopManualKillAll then Fn.StopManualKillAll() end
 			if Fn.StopCoinFarmFlight then Fn.StopCoinFarmFlight() end
