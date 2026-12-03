@@ -175,10 +175,13 @@ local State = {
 		KillAllButtonEnabled = false,
 		KillAllTriggered = false
 	},
+	Protection = {
+		AntiFling = false
+	},
 	Farming = {
 		AutoFarmCoin = false,
 		UndergroundMode = false,
-		FarmSpeed = 16,
+		FarmSpeed = 24,
 		FlingMurdererWhenFullBag = false,
 		ShootMurdererWhenFullBag = false,
 		KillAllWhenFullBag = false
@@ -194,6 +197,7 @@ local State = {
 		Active = false,
 		Mode = nil,
 		AnchorCFrame = nil,
+		TargetStartY = nil,
 		StartedAt = 0,
 		Phase = 0
 	}
@@ -245,6 +249,13 @@ local CoinFarmNoClipActive = false
 local FlingCollisionSaved = {}
 local FlingCollisionActive = false
 local CurrentTargetCoinVisual = nil
+local AntiFlingConstraints = {}
+local LastSafeMyVel = {}
+local StuckStepTracker = {
+	LastPos = nil,
+	StuckTime = 0,
+	LastStepLiftTick = 0
+}
 
 local SilentAimState = {
 	TargetPlayer = nil,
@@ -253,6 +264,23 @@ local SilentAimState = {
 	LastPoint = nil,
 	LastUpdateTick = 0
 }
+
+local FlingRuntime = {
+	LastStrikeTick = 0,
+	StrikeToggle = false,
+	Attempts = 0,
+	MaxAttempts = 18,
+	LastTargetPos = nil,
+	StuckTicks = 0
+}
+
+local function ResetFlingRuntime()
+	FlingRuntime.LastStrikeTick = 0
+	FlingRuntime.StrikeToggle = false
+	FlingRuntime.Attempts = 0
+	FlingRuntime.LastTargetPos = nil
+	FlingRuntime.StuckTicks = 0
+end
 
 local function Connect(signal, callback)
 	if not signal or type(callback) ~= "function" then return nil end
@@ -276,6 +304,331 @@ end
 local function DelayTracked(delaySeconds, fn)
 	if type(fn) ~= "function" then return nil end
 	return TrackThread(task.delay(delaySeconds, fn))
+end
+
+local function ClearAntiFlingConstraints()
+	for _, constraint in pairs(AntiFlingConstraints) do
+		if constraint and constraint.Parent then
+			pcall(function()
+				constraint:Destroy()
+			end)
+		end
+	end
+	table.clear(AntiFlingConstraints)
+	table.clear(LastSafeMyVel)
+end
+
+local function IsPartHighImpulseOrAngular(part)
+	if not part or not part:IsA("BasePart") then return false end
+	local linVel = part.AssemblyLinearVelocity
+	local angVel = part.AssemblyAngularVelocity
+	local mass = part.AssemblyMass or 1
+	local momentumMag = linVel.Magnitude * mass
+	return linVel.Magnitude > 50 or angVel.Magnitude > 55 or momentumMag > 650
+end
+
+local function GetHorizontalLookVector(hrp, hum)
+	if hrp and hrp:IsA("BasePart") then
+		local look = hrp.CFrame.LookVector
+		local flatLook = Vector3.new(look.X, 0, look.Z)
+		if flatLook.Magnitude > 1e-4 then
+			return flatLook.Unit
+		end
+	end
+	if hum and hum.MoveDirection.Magnitude > 1e-4 then
+		local flatMove = Vector3.new(hum.MoveDirection.X, 0, hum.MoveDirection.Z)
+		if flatMove.Magnitude > 1e-4 then
+			return flatMove.Unit
+		end
+	end
+	return Vector3.new(0, 0, -1)
+end
+
+local function LevelRootWithoutTilt(hrp, hum, force)
+	if not hrp or not hrp:IsA("BasePart") or not hrp.Parent then return end
+	local upY = hrp.CFrame.UpVector.Y
+	if not force and upY >= 0.965 then
+		return
+	end
+
+	local flatLook = GetHorizontalLookVector(hrp, hum)
+	local pos = hrp.CFrame.Position
+	local leveledCFrame = CFrame.lookAt(pos, pos + flatLook, Vector3.yAxis)
+	pcall(function()
+		hrp.CFrame = leveledCFrame
+		local ang = hrp.AssemblyAngularVelocity
+		hrp.AssemblyAngularVelocity = Vector3.new(0, ang.Y * 0.2, 0)
+	end)
+end
+
+local function StabilizeAndResetCharacterState(char, hum)
+	char = char or Player.Character
+	hum = hum or (char and char:FindFirstChildOfClass("Humanoid"))
+	StuckStepTracker.LastPos = nil
+	StuckStepTracker.StuckTime = 0
+	table.clear(LastSafeMyVel)
+
+	if Workspace.Gravity ~= State.DefaultGravity then
+		pcall(function()
+			Workspace.Gravity = State.DefaultGravity
+		end)
+	end
+
+	if char then
+		local animateScript = char:FindFirstChild("Animate")
+		if animateScript and (animateScript:IsA("LocalScript") or animateScript:IsA("Script")) then
+			local initDisabled = char:GetAttribute("InitAnimateDisabled")
+			pcall(function()
+				animateScript.Disabled = (initDisabled == true)
+			end)
+		end
+
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				pcall(function()
+					part.AssemblyAngularVelocity = Vector3.zero
+					if part.AssemblyLinearVelocity.Magnitude > 140 then
+						part.AssemblyLinearVelocity = Vector3.zero
+					end
+					if part.Name ~= "HumanoidRootPart" then
+						part.CanCollide = true
+					end
+				end)
+			end
+		end
+
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+		if hrp and hrp:IsA("BasePart") then
+			LevelRootWithoutTilt(hrp, hum, true)
+		end
+	end
+
+	if hum and hum.Parent and hum.Health > 0 then
+		pcall(function()
+			hum.BreakJointsOnDeath = false
+			hum.PlatformStand = false
+			hum.Sit = false
+			hum.AutoRotate = true
+
+			local initWalkSpeed = char and char:GetAttribute("InitWalkSpeed")
+			if type(initWalkSpeed) == "number" and initWalkSpeed > 0 then
+				hum.WalkSpeed = initWalkSpeed
+			elseif hum.WalkSpeed <= 0 then
+				hum.WalkSpeed = State.BaseSpeed
+			end
+
+			local initUseJumpPower = char and char:GetAttribute("InitUseJumpPower")
+			if type(initUseJumpPower) == "boolean" then
+				hum.UseJumpPower = initUseJumpPower
+			end
+
+			if hum.UseJumpPower then
+				local initJumpPower = char and char:GetAttribute("InitJumpPower")
+				if type(initJumpPower) == "number" and initJumpPower > 0 then
+					hum.JumpPower = initJumpPower
+				elseif hum.JumpPower <= 0 then
+					hum.JumpPower = State.BaseJumpPower
+				end
+			else
+				local initJumpHeight = char and char:GetAttribute("InitJumpHeight")
+				if type(initJumpHeight) == "number" and initJumpHeight > 0 then
+					hum.JumpHeight = initJumpHeight
+				elseif hum.JumpHeight <= 0 then
+					hum.JumpHeight = State.BaseJumpHeight
+				end
+			end
+
+			local hState = hum:GetState()
+			if hState == Enum.HumanoidStateType.Physics
+				or hState == Enum.HumanoidStateType.PlatformStanding
+				or hState == Enum.HumanoidStateType.Seated
+				or hState == Enum.HumanoidStateType.Ragdoll
+				or hState == Enum.HumanoidStateType.FallingDown
+				or hState == Enum.HumanoidStateType.GettingUp
+				or hState == Enum.HumanoidStateType.Dead then
+				hum:ChangeState(Enum.HumanoidStateType.Running)
+			end
+		end)
+	end
+end
+
+local function PreventBodyTiltAndLedgeStuck(char, hrp, hum, dt)
+	if not State.Alive or not char or not char.Parent or not hrp or not hrp.Parent or not hum or not hum.Parent or hum.Health <= 0 then
+		StuckStepTracker.LastPos = nil
+		StuckStepTracker.StuckTime = 0
+		return
+	end
+
+	if State.FlingAction.Active or State.StaticModelActive or State.ManualKillAllActive or State.CoinFarmActive then
+		StuckStepTracker.LastPos = hrp.Position
+		StuckStepTracker.StuckTime = 0
+		return
+	end
+
+	local hState = hum:GetState()
+	if hState == Enum.HumanoidStateType.Physics
+		or hState == Enum.HumanoidStateType.FallingDown
+		or hState == Enum.HumanoidStateType.Ragdoll
+		or hState == Enum.HumanoidStateType.GettingUp then
+		pcall(function()
+			hum.PlatformStand = false
+			hum.Sit = false
+			hum.AutoRotate = true
+			hum:ChangeState(Enum.HumanoidStateType.Running)
+		end)
+	elseif not hum.AutoRotate then
+		pcall(function()
+			hum.AutoRotate = true
+		end)
+	end
+
+	LevelRootWithoutTilt(hrp, hum, false)
+
+	if hState == Enum.HumanoidStateType.Jumping or hState == Enum.HumanoidStateType.Freefall then
+		StuckStepTracker.LastPos = hrp.Position
+		StuckStepTracker.StuckTime = 0
+		return
+	end
+
+	local stepDt = math.clamp(dt or (1 / 60), 0.004, 0.05)
+	local currentPos = hrp.Position
+	local moveDir = hum.MoveDirection
+	local flatMove = Vector3.new(moveDir.X, 0, moveDir.Z)
+
+	if StuckStepTracker.LastPos and flatMove.Magnitude > 0.35 then
+		local horizDelta = Vector3.new(currentPos.X - StuckStepTracker.LastPos.X, 0, currentPos.Z - StuckStepTracker.LastPos.Z)
+		local expectedDist = (hum.WalkSpeed > 0 and hum.WalkSpeed or State.BaseSpeed) * stepDt * 0.18
+		if horizDelta.Magnitude < math.max(0.012, expectedDist) then
+			StuckStepTracker.StuckTime = StuckStepTracker.StuckTime + stepDt
+		else
+			StuckStepTracker.StuckTime = 0
+		end
+	else
+		StuckStepTracker.StuckTime = 0
+	end
+	StuckStepTracker.LastPos = currentPos
+
+	local now = os.clock()
+	if StuckStepTracker.StuckTime >= 0.22 and (now - StuckStepTracker.LastStepLiftTick) >= 0.18 then
+		local forwardDir = flatMove.Unit
+		local rayParams = RaycastParams.new()
+		rayParams.FilterType = Enum.RaycastFilterType.Exclude
+		rayParams.FilterDescendantsInstances = {char}
+
+		local lowOrigin = currentPos + Vector3.new(0, -1.25, 0)
+		local highOrigin = currentPos + Vector3.new(0, 0.85, 0)
+		local lowHit = Workspace:Raycast(lowOrigin, forwardDir * 1.8, rayParams)
+		local highHit = Workspace:Raycast(highOrigin, forwardDir * 1.8, rayParams)
+
+		if lowHit and not highHit then
+			StuckStepTracker.LastStepLiftTick = now
+			StuckStepTracker.StuckTime = 0
+			pcall(function()
+				hrp.CFrame = CFrame.lookAt(
+					currentPos + Vector3.new(forwardDir.X * 0.3, 0.85, forwardDir.Z * 0.3),
+					currentPos + Vector3.new(forwardDir.X * 1.3, 0.85, forwardDir.Z * 1.3),
+					Vector3.yAxis
+				)
+				hrp.AssemblyLinearVelocity = Vector3.new(forwardDir.X * 8, 2, forwardDir.Z * 8)
+				hrp.AssemblyAngularVelocity = Vector3.zero
+			end)
+		end
+	end
+end
+
+local function UpdateAntiFling(char, hrp, hum, dt)
+	if not State.Protection.AntiFling or not State.Alive or not char or not char.Parent then
+		if next(AntiFlingConstraints) ~= nil then
+			ClearAntiFlingConstraints()
+		end
+		return
+	end
+
+	local stepDt = math.max(dt or (1 / 60), 0.008)
+	local maxSafeLinVel = math.max(75, (hum and hum.WalkSpeed or State.BaseSpeed) * 4.2)
+	local maxSafeAngVel = 95
+	local maxSafeAccel = 420
+
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			local linVel = part.AssemblyLinearVelocity
+			local angVel = part.AssemblyAngularVelocity
+			local prev = LastSafeMyVel[part]
+			local accelMag = 0
+			if prev then
+				accelMag = (linVel - prev).Magnitude / stepDt
+			end
+
+			if linVel.Magnitude > maxSafeLinVel or angVel.Magnitude > maxSafeAngVel or accelMag > maxSafeAccel then
+				pcall(function()
+					part.AssemblyLinearVelocity = Vector3.zero
+					part.AssemblyAngularVelocity = Vector3.zero
+				end)
+				LastSafeMyVel[part] = Vector3.zero
+			else
+				LastSafeMyVel[part] = linVel
+			end
+		end
+	end
+
+	if hum and hum.Parent and hum.Health > 0 then
+		pcall(function()
+			local hState = hum:GetState()
+			if hState == Enum.HumanoidStateType.Physics
+				or hState == Enum.HumanoidStateType.FallingDown
+				or hState == Enum.HumanoidStateType.Ragdoll
+				or hState == Enum.HumanoidStateType.GettingUp then
+				hum:ChangeState(Enum.HumanoidStateType.Running)
+			end
+		end)
+	end
+
+	LevelRootWithoutTilt(hrp, hum, false)
+
+	local activeKeys = {}
+	local myParts = {}
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			table.insert(myParts, part)
+		end
+	end
+
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= Player and p.Character and p.Character.Parent then
+			for _, oPart in ipairs(p.Character:GetDescendants()) do
+				if oPart:IsA("BasePart") and IsPartHighImpulseOrAngular(oPart) then
+					for _, mPart in ipairs(myParts) do
+						local key = tostring(mPart:GetDebugId()) .. "_" .. tostring(oPart:GetDebugId())
+						activeKeys[key] = true
+						if not AntiFlingConstraints[key] then
+							local ok, constraint = pcall(function()
+								local c = Instance.new("NoCollisionConstraint")
+								c.Name = "AntiFlingNoCollide"
+								c.Part0 = mPart
+								c.Part1 = oPart
+								c.Parent = mPart
+								return c
+							end)
+							if ok and constraint then
+								AntiFlingConstraints[key] = constraint
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	for key, constraint in pairs(AntiFlingConstraints) do
+		if not activeKeys[key] then
+			if constraint and constraint.Parent then
+				pcall(function()
+					constraint:Destroy()
+				end)
+			end
+			AntiFlingConstraints[key] = nil
+		end
+	end
 end
 
 local function SafeGetCollisionGroup(part)
@@ -302,7 +655,7 @@ end
 local function GetFarmSpeed()
 	local num = tonumber(State.Farming.FarmSpeed)
 	if not num or num ~= num then
-		num = State.BaseSpeed
+		num = 24
 	end
 	return math.clamp(num, State.MinFarmSpeed, State.MaxFarmSpeed)
 end
@@ -355,6 +708,10 @@ end
 local function CaptureInitialCharacterState(char, hum)
 	if not char or not hum then return end
 
+	pcall(function()
+		hum.BreakJointsOnDeath = false
+	end)
+
 	if char:GetAttribute("InitWalkSpeed") == nil then
 		char:SetAttribute("InitWalkSpeed", hum.WalkSpeed > 0 and hum.WalkSpeed or State.BaseSpeed)
 	end
@@ -398,6 +755,7 @@ local function RestoreOriginalState(char, hum)
 		CaptureInitialCharacterState(char, hum)
 
 		pcall(function()
+			hum.BreakJointsOnDeath = false
 			hum.PlatformStand = false
 			hum.Sit = false
 			hum.AutoRotate = true
@@ -508,7 +866,7 @@ local function SyncFlingCollisionWithTarget(char, targetChar)
 				SafeSetCollisionGroup(part, targetGroup)
 			end
 			pcall(function()
-				part.CanCollide = true
+				part.CanCollide = (part.Name ~= "HumanoidRootPart")
 			end)
 		end
 	end
@@ -611,9 +969,11 @@ local function ResetForNewMap()
 	table.clear(UI.TrackedDrops)
 	table.clear(MotionTracker)
 	table.clear(MurdererHumanoidTracker)
+	ClearAntiFlingConstraints()
 	CurrentTargetCoinVisual = nil
 	SetCharacterFlightNoClip(Player.Character, false)
 	RestoreFlingCollision(Player.Character)
+	StabilizeAndResetCharacterState(Player.Character, Player.Character and Player.Character:FindFirstChildOfClass("Humanoid"))
 	ClearAllESP()
 end
 
@@ -751,6 +1111,8 @@ local function Cleanup()
 	State.Farming.KillAllWhenFullBag = false
 	State.MurdererCombat.KillAllButtonEnabled = false
 	State.MurdererCombat.KillAllTriggered = false
+	State.Protection.AntiFling = false
+	ClearAntiFlingConstraints()
 
 	if Fn.StopTargetedFling then
 		Fn.StopTargetedFling()
@@ -768,6 +1130,7 @@ local function Cleanup()
 		RestoreFlingCollision(Player.Character)
 		RestoreCharacterCollision(Player.Character)
 		RestoreOriginalState(Player.Character, Player.Character:FindFirstChildOfClass("Humanoid"))
+		StabilizeAndResetCharacterState(Player.Character, Player.Character:FindFirstChildOfClass("Humanoid"))
 	else
 		pcall(function()
 			Workspace.Gravity = State.DefaultGravity
@@ -1036,7 +1399,7 @@ local function BuildUI()
 		BackgroundTransparency = 0,
 		BorderSizePixel = 0,
 		ScrollBarThickness = 3,
-		CanvasSize = UDim2.new(0, 0, 0, 322)
+		CanvasSize = UDim2.new(0, 0, 0, 370)
 	}, UI.Body)
 
 	local function SidebarButton(text, yPos)
@@ -1061,6 +1424,7 @@ local function BuildUI()
 	UI.Tabs.Murderer = SidebarButton("Murderer", 160)
 	UI.Tabs.Troll = SidebarButton("Troll", 208)
 	UI.Tabs.Fling = SidebarButton("Fling", 256)
+	UI.Tabs.Protection = SidebarButton("Protection", 304)
 
 	UI.Content = New("Frame", {
 		Position = UDim2.fromOffset(130, 0),
@@ -1089,6 +1453,7 @@ local function BuildUI()
 	UI.Pages.Murderer = Page("MurdererPage")
 	UI.Pages.Troll = Page("TrollPage")
 	UI.Pages.Fling = Page("FlingPage")
+	UI.Pages.Protection = Page("ProtectionPage")
 	UI.Pages.Settings = Page("Settings")
 	UI.Pages.Farming.Visible = true
 
@@ -1111,6 +1476,7 @@ local function BuildUI()
 	UI.Layouts.Murderer = AddLayout(UI.Pages.Murderer)
 	UI.Layouts.Troll = AddLayout(UI.Pages.Troll)
 	UI.Layouts.Fling = AddLayout(UI.Pages.Fling)
+	UI.Layouts.Protection = AddLayout(UI.Pages.Protection)
 	UI.Layouts.Settings = AddLayout(UI.Pages.Settings)
 
 	local function Label(parent, text)
@@ -1212,7 +1578,9 @@ local function BuildUI()
 	Toggle(UI.Pages.Farming, "Auto Farm Coin", function(state)
 		State.Farming.AutoFarmCoin = state
 		CurrentTargetCoinVisual = nil
-		if not state and Fn.StopCoinFarmFlight then
+		if state then
+			State.CoinFarmActive = true
+		elseif Fn.StopCoinFarmFlight then
 			Fn.StopCoinFarmFlight()
 		end
 	end)
@@ -1298,6 +1666,7 @@ local function BuildUI()
 		State.Farming.UndergroundMode = state
 		if not state and Player.Character then
 			RestoreOriginalState(Player.Character, Player.Character:FindFirstChildOfClass("Humanoid"))
+			StabilizeAndResetCharacterState(Player.Character, Player.Character:FindFirstChildOfClass("Humanoid"))
 		end
 	end)
 	Toggle(UI.Pages.Farming, "Fling Murderer (When Full Bag)", function(state)
@@ -1597,6 +1966,15 @@ local function BuildUI()
 		if Fn.StartTargetedFling then Fn.StartTargetedFling("Murderer") end
 	end)
 
+	Label(UI.Pages.Protection, "PROTECTION")
+	Toggle(UI.Pages.Protection, "Anti Fling", function(state)
+		State.Protection.AntiFling = state
+		if not state then
+			ClearAntiFlingConstraints()
+			StabilizeAndResetCharacterState(Player.Character, Player.Character and Player.Character:FindFirstChildOfClass("Humanoid"))
+		end
+	end)
+
 	Label(UI.Pages.Settings, "GENERAL SETTINGS")
 	UI.TransparencyLabel = Label(UI.Pages.Settings, "Window Transparency: 0%")
 
@@ -1793,6 +2171,7 @@ local function BuildUI()
 	Connect(UI.Tabs.Murderer.Activated, function() ShowPage("Murderer") end)
 	Connect(UI.Tabs.Troll.Activated, function() ShowPage("Troll") end)
 	Connect(UI.Tabs.Fling.Activated, function() ShowPage("Fling") end)
+	Connect(UI.Tabs.Protection.Activated, function() ShowPage("Protection") end)
 
 	Connect(UI.SettingsButton.Activated, function()
 		State.SettingsOpen = not State.SettingsOpen
@@ -1858,6 +2237,7 @@ if Player.Character then
 	local initHum = initChar:FindFirstChildOfClass("Humanoid")
 	CaptureInitialCharacterState(initChar, initHum)
 	RestoreOriginalState(initChar, initHum)
+	StabilizeAndResetCharacterState(initChar, initHum)
 end
 
 local function IsGunItem(item)
@@ -1907,13 +2287,13 @@ local function FindGunTool()
 	return nil, false, false
 end
 
-local function EnsureGunEquipped(char, hum)
+local function InstantEquipGun(char, hum)
 	if not char or not char.Parent or not hum or not hum.Parent or hum.Health <= 0 then
 		return nil, false
 	end
 
 	local gunTool, isEquipped, found = FindGunTool()
-	if not found or not gunTool then
+	if not found or not gunTool or not gunTool.Parent then
 		return nil, false
 	end
 
@@ -1926,29 +2306,13 @@ local function EnsureGunEquipped(char, hum)
 		hum:EquipTool(gunTool)
 	end)
 
-	if gunTool.Parent == char then
-		return gunTool, true
+	if gunTool.Parent ~= char then
+		pcall(function()
+			gunTool.Parent = char
+		end)
 	end
 
-	RunService.RenderStepped:Wait()
-
-	if not State.Alive or not char.Parent or hum.Health <= 0 or not gunTool.Parent then
-		return nil, false
-	end
-
-	if gunTool.Parent == char then
-		return gunTool, true
-	end
-
-	pcall(function()
-		gunTool.Parent = char
-	end)
-
-	if gunTool.Parent == char then
-		return gunTool, true
-	end
-
-	return gunTool, false
+	return gunTool, (gunTool.Parent == char)
 end
 
 local function HasGun(p)
@@ -2103,17 +2467,31 @@ local function GetMurdererRootPart(hum, char)
 		return nil
 	end
 
-	local part = char:FindFirstChild("Head")
-		or char:FindFirstChild("UpperTorso")
+	local part = char:FindFirstChild("UpperTorso")
 		or char:FindFirstChild("Torso")
-		or (hum and hum.RootPart and hum.RootPart:IsA("BasePart") and hum.RootPart)
 		or char:FindFirstChild("HumanoidRootPart")
+		or (hum and hum.RootPart and hum.RootPart:IsA("BasePart") and hum.RootPart)
+		or char:FindFirstChild("Head")
 
 	if part and part:IsA("BasePart") and part.Parent then
 		return part
 	end
 
 	return nil
+end
+
+local function GetCurrentExactCoordinates(targetPlayer, targetHum, targetChar, fallbackPart)
+	local _, liveHum, liveChar = FindMurdererHumanoid()
+	local char = (liveChar and liveChar.Parent) and liveChar or targetChar
+	local hum = (liveHum and liveHum.Parent) and liveHum or targetHum
+	local part = (char and GetMurdererRootPart(hum, char))
+		or (fallbackPart and fallbackPart.Parent and fallbackPart)
+
+	if not part or not part.Parent then
+		return nil, nil
+	end
+
+	return part, part.CFrame.Position
 end
 
 local function UpdateHumanoidMotion(hum, char)
@@ -2324,51 +2702,115 @@ local function FindMurdererFlingTarget()
 	return nil, nil
 end
 
-local function GetFlingRootPart(character)
-	if not character then return nil end
-	local hrp = character:FindFirstChild("HumanoidRootPart")
-	if hrp and hrp:IsA("BasePart") then
-		return hrp
-	end
-	return character:FindFirstChild("UpperTorso")
-		or character:FindFirstChild("Torso")
-		or character:FindFirstChild("Head")
-		or character:FindFirstChildWhichIsA("BasePart")
-end
-
-local function GetTargetBoundsScale(targetChar, targetPart)
-	local maxExtent = 3.0
-	if targetChar and targetChar.Parent then
-		local ok, extents = pcall(function()
-			return targetChar:GetExtentsSize()
+local function ZeroRootAndStabilize(char, hrp, hum)
+	if hrp and hrp:IsA("BasePart") and hrp.Parent then
+		pcall(function()
+			hrp.CanCollide = false
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
 		end)
-		if ok and typeof(extents) == "Vector3" then
-			maxExtent = math.max(extents.X, extents.Y, extents.Z, 2.0)
+	end
+	if char and char.Parent then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") and part ~= hrp then
+				pcall(function()
+					part.AssemblyLinearVelocity = Vector3.zero
+					part.AssemblyAngularVelocity = Vector3.zero
+				end)
+			end
 		end
 	end
-	if targetPart and targetPart:IsA("BasePart") then
-		local pSize = targetPart.Size
-		maxExtent = math.max(maxExtent, pSize.X, pSize.Y, pSize.Z)
+	if hum and hum.Parent then
+		pcall(function()
+			hum.BreakJointsOnDeath = false
+			hum.PlatformStand = false
+			hum.Sit = false
+			if hum.Health > 0 and hum:GetState() == Enum.HumanoidStateType.Dead then
+				hum:ChangeState(Enum.HumanoidStateType.Running)
+			end
+		end)
 	end
-	return math.clamp(maxExtent / 4.5, 0.5, 8.0)
 end
 
-local function PulseTouchWithTarget(char, targetChar)
-	if typeof(firetouchinterest) ~= "function" or not char or not targetChar then
+local function ProtectSelfFromPhysicsReset(char, hum, anchorCFrame)
+	if not char or not char.Parent or not hum or not hum.Parent then
+		return false
+	end
+
+	pcall(function()
+		hum.BreakJointsOnDeath = false
+		if hum.Health > 0 and hum:GetState() == Enum.HumanoidStateType.Dead then
+			hum:ChangeState(Enum.HumanoidStateType.Running)
+		end
+	end)
+
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if hrp and hrp:IsA("BasePart") then
+		local destroyY = Workspace.FallenPartsDestroyHeight
+		local minSafeY = (destroyY == destroyY) and (destroyY + 65) or -400
+		if anchorCFrame then
+			minSafeY = math.max(minSafeY, anchorCFrame.Position.Y - 18)
+		end
+
+		if hrp.Position.Y < minSafeY then
+			if anchorCFrame then
+				pcall(function()
+					hrp.CFrame = anchorCFrame
+				end)
+			end
+			ZeroRootAndStabilize(char, hrp, hum)
+			return false
+		end
+	end
+
+	return true
+end
+
+local function GetFlingRootPart(character)
+	if not character or not character.Parent then return nil end
+
+	for _, partName in ipairs({"UpperTorso", "Torso", "LowerTorso", "Head"}) do
+		local part = character:FindFirstChild(partName)
+		if part and part:IsA("BasePart") and part.CanCollide then
+			return part
+		end
+	end
+
+	for _, partName in ipairs({"UpperTorso", "Torso", "LowerTorso", "HumanoidRootPart", "Head"}) do
+		local part = character:FindFirstChild(partName)
+		if part and part:IsA("BasePart") then
+			return part
+		end
+	end
+
+	return character:FindFirstChildWhichIsA("BasePart")
+end
+
+local function PulseTouchWithTarget(char, hrp, targetChar, targetPart)
+	if typeof(firetouchinterest) ~= "function" or not char or not targetPart or not targetPart.Parent then
 		return
 	end
+
 	local myParts = {}
 	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") then
+		if part:IsA("BasePart") and part.Parent and part ~= hrp then
 			table.insert(myParts, part)
 		end
 	end
-	local enemyParts = {}
-	for _, part in ipairs(targetChar:GetDescendants()) do
-		if part:IsA("BasePart") and (part.CanCollide or part.Name == "HumanoidRootPart" or part.Name == "Torso" or part.Name == "UpperTorso" or part.Name == "Head") then
-			table.insert(enemyParts, part)
+	if hrp and hrp:IsA("BasePart") and hrp.Parent then
+		table.insert(myParts, hrp)
+	end
+
+	local enemyParts = {targetPart}
+	if targetChar and targetChar.Parent then
+		for _, partName in ipairs({"UpperTorso", "Torso", "LowerTorso", "Head", "HumanoidRootPart"}) do
+			local p = targetChar:FindFirstChild(partName)
+			if p and p:IsA("BasePart") and p ~= targetPart then
+				table.insert(enemyParts, p)
+			end
 		end
 	end
+
 	pcall(function()
 		for _, mPart in ipairs(myParts) do
 			for _, ePart in ipairs(enemyParts) do
@@ -2379,6 +2821,252 @@ local function PulseTouchWithTarget(char, targetChar)
 			end
 		end
 	end)
+end
+
+local function PrepareCharacterForDownwardFling(char, hrp, hum, targetChar, targetPart)
+	CaptureInitialCharacterState(char, hum)
+	SetCharacterFlightNoClip(char, false)
+	SyncFlingCollisionWithTarget(char, targetChar)
+
+	local targetGroup = SafeGetCollisionGroup(targetPart)
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			if targetGroup then
+				SafeSetCollisionGroup(part, targetGroup)
+			end
+			pcall(function()
+				part.CanCollide = (part ~= hrp)
+			end)
+		end
+	end
+
+	if hum then
+		pcall(function()
+			hum.BreakJointsOnDeath = false
+			hum.AutoRotate = false
+			hum.PlatformStand = false
+			hum.Sit = false
+		end)
+	end
+end
+
+local function IsTargetFlungIntoVoid(targetPart, startY)
+	if not targetPart or not targetPart.Parent then
+		return true
+	end
+	local pos = targetPart.Position
+	local vel = targetPart.AssemblyLinearVelocity or Vector3.zero
+	local destroyY = Workspace.FallenPartsDestroyHeight
+	if destroyY == destroyY and pos.Y <= destroyY + 50 then
+		return true
+	end
+	if startY and pos.Y <= startY - 30 then
+		return true
+	end
+	if vel.Y <= -180 then
+		return true
+	end
+	return false
+end
+
+local function ApplyDownwardPushAgainstTarget(char, hrp, targetChar, targetPart, dt)
+	if not hrp or not hrp.Parent or not targetPart or not targetPart.Parent then return end
+	local stepDt = math.clamp(dt or (1 / 60), 0, 0.05)
+	State.FlingPhase = (State.FlingPhase + stepDt * 840) % (math.pi * 2)
+	FlingRuntime.Attempts = FlingRuntime.Attempts + 1
+
+	local now = os.clock()
+	if now - FlingRuntime.LastStrikeTick >= 0.035 then
+		FlingRuntime.LastStrikeTick = now
+		FlingRuntime.StrikeToggle = not FlingRuntime.StrikeToggle
+	end
+
+	local targetVel = targetPart.AssemblyLinearVelocity or Vector3.zero
+	local leadPos = targetPart.Position + Vector3.new(targetVel.X * 0.03, 0, targetVel.Z * 0.03)
+
+	local strikePos
+	if FlingRuntime.StrikeToggle then
+		strikePos = Vector3.new(
+			leadPos.X + math.cos(State.FlingPhase) * 0.35,
+			leadPos.Y + 0.55,
+			leadPos.Z + math.sin(State.FlingPhase) * 0.35
+		)
+	else
+		local sideAngle = State.FlingPhase + math.pi * 0.5
+		strikePos = Vector3.new(
+			leadPos.X + math.cos(sideAngle) * 3.2,
+			leadPos.Y + 2.2,
+			leadPos.Z + math.sin(sideAngle) * 3.2
+		)
+	end
+
+	local downImpulse = Vector3.new(0, -85000, 0)
+	local spinImpulse = Vector3.new(3500000, 3500000, 3500000)
+
+	pcall(function()
+		hrp.CFrame = CFrame.new(strikePos) * CFrame.Angles(State.FlingPhase * 19, State.FlingPhase * 23, State.FlingPhase * 19)
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end)
+
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") and part ~= hrp then
+			pcall(function()
+				part.AssemblyLinearVelocity = downImpulse
+				part.AssemblyAngularVelocity = spinImpulse
+			end)
+		end
+	end
+
+	PulseTouchWithTarget(char, hrp, targetChar, targetPart)
+
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") and part ~= hrp then
+			pcall(function()
+				part.AssemblyLinearVelocity = Vector3.zero
+				part.AssemblyAngularVelocity = Vector3.zero
+			end)
+		end
+	end
+end
+
+Fn.StartTargetedFling = function(mode)
+	local char = Player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not hrp or not hum or hum.Health <= 0 then
+		return
+	end
+
+	local targetPlayer = nil
+	if mode == "SheriffHero" then
+		targetPlayer = FindSheriffOrHeroTarget()
+	elseif mode == "Murderer" then
+		targetPlayer = FindMurdererFlingTarget()
+	end
+
+	local targetChar = targetPlayer and targetPlayer.Character
+	local targetPart = GetFlingRootPart(targetChar)
+	if not targetPlayer or not targetPart then
+		return
+	end
+
+	ResetFlingRuntime()
+	FlingRuntime.LastTargetPos = targetPart.Position
+	CaptureInitialCharacterState(char, hum)
+	State.FlingAction.AnchorCFrame = hrp.CFrame
+	State.FlingAction.TargetStartY = targetPart.Position.Y
+	State.FlingAction.Active = true
+	State.FlingAction.Mode = mode
+	State.FlingAction.StartedAt = tick()
+	State.FlingAction.Phase = 0
+	PrepareCharacterForDownwardFling(char, hrp, hum, targetChar, targetPart)
+end
+
+Fn.StopTargetedFling = function()
+	local anchor = State.FlingAction.AnchorCFrame
+	State.FlingAction.Active = false
+	State.FlingAction.Mode = nil
+	State.FlingAction.AnchorCFrame = nil
+	State.FlingAction.TargetStartY = nil
+	State.FlingAction.StartedAt = 0
+	State.FlingAction.Phase = 0
+	ResetFlingRuntime()
+
+	local char = Player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	RestoreFlingCollision(char)
+	if anchor and hrp and hrp.Parent then
+		pcall(function()
+			hrp.CFrame = anchor
+		end)
+	end
+	ZeroRootAndStabilize(char, hrp, hum)
+	RestoreOriginalState(char, hum)
+	StabilizeAndResetCharacterState(char, hum)
+end
+
+local function UpdateTargetedFling(char, hrp, hum, dt)
+	if not State.FlingAction.Active then
+		return false
+	end
+
+	if not ProtectSelfFromPhysicsReset(char, hum, State.FlingAction.AnchorCFrame) then
+		Fn.StopTargetedFling()
+		return false
+	end
+
+	local elapsed = tick() - State.FlingAction.StartedAt
+	if elapsed > 0.42 or FlingRuntime.Attempts >= FlingRuntime.MaxAttempts then
+		Fn.StopTargetedFling()
+		return false
+	end
+
+	local targetPlayer = nil
+	if State.FlingAction.Mode == "SheriffHero" then
+		targetPlayer = FindSheriffOrHeroTarget()
+	elseif State.FlingAction.Mode == "Murderer" then
+		targetPlayer = FindMurdererFlingTarget()
+	end
+
+	local targetChar = targetPlayer and targetPlayer.Character
+	local targetPart = GetFlingRootPart(targetChar)
+	local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
+
+	if not targetPlayer or not targetPart or not targetPart.Parent or (targetHum and targetHum.Health <= 0) then
+		Fn.StopTargetedFling()
+		return false
+	end
+
+	if IsTargetFlungIntoVoid(targetPart, State.FlingAction.TargetStartY) then
+		Fn.StopTargetedFling()
+		return false
+	end
+
+	if FlingRuntime.LastTargetPos and (targetPart.Position - FlingRuntime.LastTargetPos).Magnitude < 0.02 then
+		FlingRuntime.StuckTicks = FlingRuntime.StuckTicks + 1
+	else
+		FlingRuntime.StuckTicks = 0
+	end
+	FlingRuntime.LastTargetPos = targetPart.Position
+
+	if FlingRuntime.StuckTicks >= 12 then
+		Fn.StopTargetedFling()
+		return false
+	end
+
+	PrepareCharacterForDownwardFling(char, hrp, hum, targetChar, targetPart)
+	ApplyDownwardPushAgainstTarget(char, hrp, targetChar, targetPart, dt)
+	return ProtectSelfFromPhysicsReset(char, hum, State.FlingAction.AnchorCFrame)
+end
+
+local function UpdateFlingMurderer(char, hrp, hum, dt)
+	local safeAnchor = hrp and hrp.CFrame or nil
+	if not ProtectSelfFromPhysicsReset(char, hum, safeAnchor) then
+		RestoreFlingCollision(char)
+		ZeroRootAndStabilize(char, hrp, hum)
+		return false
+	end
+
+	local targetPlayer = FindMurdererFlingTarget()
+	local targetChar = targetPlayer and targetPlayer.Character
+	local targetPart = GetFlingRootPart(targetChar)
+	if not targetPlayer or not targetPart or not targetPart.Parent then
+		RestoreFlingCollision(char)
+		ZeroRootAndStabilize(char, hrp, hum)
+		return false
+	end
+
+	if IsTargetFlungIntoVoid(targetPart, nil) then
+		RestoreFlingCollision(char)
+		ZeroRootAndStabilize(char, hrp, hum)
+		return false
+	end
+
+	PrepareCharacterForDownwardFling(char, hrp, hum, targetChar, targetPart)
+	ApplyDownwardPushAgainstTarget(char, hrp, targetChar, targetPart, dt)
+	return ProtectSelfFromPhysicsReset(char, hum, safeAnchor)
 end
 
 local function GetGunOriginFromScanner(gunTool, hrp)
@@ -2545,6 +3233,7 @@ Fn.RestoreStaticModelState = function()
 
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		RestoreOriginalState(char, hum)
+		StabilizeAndResetCharacterState(char, hum)
 	end
 
 	table.clear(State.SavedPartCollisions)
@@ -2653,140 +3342,20 @@ local function ZeroCharacterMomentum(char, hrp, includeAllParts)
 	end
 end
 
-local function PrepareCharacterForDownwardFling(char, hrp, hum, targetChar)
-	CaptureInitialCharacterState(char, hum)
-	SetCharacterFlightNoClip(char, false)
-	SyncFlingCollisionWithTarget(char, targetChar)
-	if hum then
-		pcall(function()
-			hum.AutoRotate = false
-			hum.PlatformStand = false
-			hum.Sit = false
-		end)
-	end
-	if hrp and hrp:IsA("BasePart") then
-		pcall(function()
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-		end)
-	end
-end
-
-local function ApplyDownwardPushAgainstTarget(char, hrp, targetChar, targetPart, dt)
-	if not hrp or not hrp.Parent or not targetPart or not targetPart.Parent then return end
-	local stepDt = math.clamp(dt or (1 / 60), 0, 0.1)
-	State.FlingPhase = (State.FlingPhase + stepDt * 240) % (math.pi * 2)
-
-	local scale = GetTargetBoundsScale(targetChar, targetPart)
-	local targetVel = targetPart.AssemblyLinearVelocity or Vector3.zero
-	local leadPos = targetPart.Position + (targetVel * 0.05)
-
-	local orbitRadius = math.clamp(0.45 * scale, 0.3, 4.5)
-	local yOffset = math.clamp((targetPart.Size.Y * 0.5) + (1.25 * scale), 1.4, 14.0)
-
-	local strikePos = Vector3.new(
-		leadPos.X + math.cos(State.FlingPhase) * orbitRadius,
-		leadPos.Y + yOffset,
-		leadPos.Z + math.sin(State.FlingPhase) * orbitRadius
-	)
-
-	local angle = State.FlingPhase
-	local downSpeed = math.clamp(1600 * scale, 1400, 9500)
-	local spinPower = math.clamp(32000 * scale, 25000, 180000)
-
-	pcall(function()
-		hrp.CFrame = CFrame.new(strikePos) * CFrame.Angles(angle * 7, angle * 11, angle * 7)
-		hrp.AssemblyLinearVelocity = Vector3.new(0, -downSpeed, 0)
-		hrp.AssemblyAngularVelocity = Vector3.new(spinPower, spinPower * 1.35, spinPower)
-	end)
-
-	PulseTouchWithTarget(char, targetChar)
-end
-
-Fn.StartTargetedFling = function(mode)
-	local char = Player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not hrp or not hum or hum.Health <= 0 then
-		return
-	end
-
-	CaptureInitialCharacterState(char, hum)
-	State.FlingAction.AnchorCFrame = hrp.CFrame
-	State.FlingAction.Active = true
-	State.FlingAction.Mode = mode
-	State.FlingAction.StartedAt = tick()
-	State.FlingAction.Phase = 0
-	PrepareCharacterForDownwardFling(char, hrp, hum, nil)
-end
-
-Fn.StopTargetedFling = function()
-	local anchor = State.FlingAction.AnchorCFrame
-	State.FlingAction.Active = false
-	State.FlingAction.Mode = nil
-	State.FlingAction.AnchorCFrame = nil
-	State.FlingAction.StartedAt = 0
-	State.FlingAction.Phase = 0
-
-	local char = Player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	RestoreFlingCollision(char)
-	if anchor and hrp and hrp.Parent then
-		pcall(function()
-			hrp.CFrame = anchor
-		end)
-		ZeroCharacterMomentum(char, hrp, false)
-	end
-	RestoreOriginalState(char, hum)
-end
-
-local function UpdateTargetedFling(char, hrp, hum, dt)
-	if not State.FlingAction.Active then
-		return false
-	end
-
-	local elapsed = tick() - State.FlingAction.StartedAt
-	if elapsed > 2.2 then
-		Fn.StopTargetedFling()
-		return false
-	end
-
-	local targetPlayer = nil
-	if State.FlingAction.Mode == "SheriffHero" then
-		targetPlayer = FindSheriffOrHeroTarget()
-	elseif State.FlingAction.Mode == "Murderer" then
-		targetPlayer = FindMurdererFlingTarget()
-	end
-
-	local targetChar = targetPlayer and targetPlayer.Character
-	local targetPart = GetFlingRootPart(targetChar)
-	local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
-
-	if not targetPlayer or not targetPart or not targetPart.Parent or (targetHum and targetHum.Health <= 0) then
-		if elapsed > 0.25 then
-			Fn.StopTargetedFling()
-		end
-		return false
-	end
-
-	PrepareCharacterForDownwardFling(char, hrp, hum, targetChar)
-	ApplyDownwardPushAgainstTarget(char, hrp, targetChar, targetPart, dt)
-
-	return true
-end
-
 Fn.StopCoinFarmFlight = function()
 	CurrentTargetCoinVisual = nil
 	State.FlingPhase = 0
 	State.KillAllAnchorCFrame = nil
 	State.LastKnifeAttackTick = 0
+	State.CoinFarmActive = false
 	local char = Player.Character
 	RestoreFlingCollision(char)
 	SetCharacterFlightNoClip(char, false)
 	if char then
+		local hum = char:FindFirstChildOfClass("Humanoid")
 		ZeroCharacterMomentum(char, char:FindFirstChild("HumanoidRootPart"), false)
-		RestoreOriginalState(char, char:FindFirstChildOfClass("Humanoid"))
+		RestoreOriginalState(char, hum)
+		StabilizeAndResetCharacterState(char, hum)
 	else
 		pcall(function()
 			Workspace.Gravity = State.DefaultGravity
@@ -2802,8 +3371,10 @@ Fn.StopManualKillAll = function()
 	if not State.Farming.AutoFarmCoin and Fn.StopCoinFarmFlight then
 		Fn.StopCoinFarmFlight()
 	elseif Player.Character then
+		local hum = Player.Character:FindFirstChildOfClass("Humanoid")
 		RestoreFlingCollision(Player.Character)
-		RestoreOriginalState(Player.Character, Player.Character:FindFirstChildOfClass("Humanoid"))
+		RestoreOriginalState(Player.Character, hum)
+		StabilizeAndResetCharacterState(Player.Character, hum)
 	end
 end
 
@@ -3150,28 +3721,22 @@ local function FireGunAtHitbox(gunTool, hrp, targetPlayer, targetPart, explicitP
 		return
 	end
 
-	local _, activePart, livePos = GetMurdererAimTarget()
-	local finalPart = (activePart and activePart.Parent) and activePart or (targetPart and targetPart.Parent and targetPart)
-	if not finalPart then
+	local finalPart, exactPos = GetCurrentExactCoordinates(targetPlayer, nil, targetPart and targetPart.Parent, targetPart)
+	if not finalPart or not finalPart.Parent then
 		return
 	end
 
-	local exactPos = finalPart.CFrame.Position
-	if not exactPos then
-		exactPos = livePos or explicitPos
-	end
-
-	if not exactPos then
+	local currentPos = exactPos or finalPart.CFrame.Position or explicitPos
+	if not currentPos then
 		return
 	end
 
 	local originCFrame = GetGunOriginFromScanner(gunTool, hrp)
-	local startPos = originCFrame.Position
-	if (exactPos - startPos).Magnitude < 1e-4 then
+	if (currentPos - originCFrame.Position).Magnitude < 1e-4 then
 		return
 	end
 
-	local targetHitCFrame = CFrame.new(exactPos)
+	local targetHitCFrame = CFrame.new(currentPos)
 
 	local shootEvent = gunTool:FindFirstChild("Shoot")
 	if not (shootEvent and shootEvent:IsA("RemoteEvent")) then
@@ -3212,26 +3777,31 @@ local function TryAutoShootMurdererWhenFullBag(char, hrp, hum)
 	return true
 end
 
-local function UpdateFlingMurderer(char, hrp, hum, dt)
-	local targetPlayer, targetPart = FindMurdererFlingTarget()
-	if not targetPlayer or not targetPart then
-		return false
+local function ExtractCoinPart(coinNode)
+	if not coinNode or typeof(coinNode) ~= "Instance" or not coinNode.Parent or not coinNode:IsDescendantOf(Workspace) then
+		return nil
 	end
 
-	PrepareCharacterForDownwardFling(char, hrp, hum, targetPlayer.Character)
-	ApplyDownwardPushAgainstTarget(char, hrp, targetPlayer.Character, targetPart, dt)
+	local visual = coinNode:FindFirstChild("CoinVisual")
+	if visual and visual:IsA("BasePart") and visual.Transparency < 0.98 then
+		return visual
+	end
 
-	return true
+	if coinNode:IsA("BasePart") and coinNode.Transparency < 0.98 then
+		return coinNode
+	end
+
+	return nil
 end
 
 local function IsValidCoinVisual(part)
 	if not part or typeof(part) ~= "Instance" or not part:IsA("BasePart") then
 		return false
 	end
-	if part.Name ~= "CoinVisual" or not part.Parent or not part:IsDescendantOf(Workspace) then
+	if not part.Parent or not part:IsDescendantOf(Workspace) then
 		return false
 	end
-	if part.Transparency >= 0.995 then
+	if part.Transparency >= 0.98 then
 		return false
 	end
 	return true
@@ -3239,21 +3809,32 @@ end
 
 local function CollectCoinVisuals()
 	local list = {}
-	for _, mapObj in ipairs(Workspace:GetChildren()) do
-		local coinContainer = mapObj:FindFirstChild("CoinContainer")
-		if coinContainer then
-			for _, desc in ipairs(coinContainer:GetDescendants()) do
-				if desc:IsA("BasePart") and desc.Name == "CoinVisual" and IsValidCoinVisual(desc) then
-					table.insert(list, desc)
-				end
+	local seen = {}
+
+	local function AddContainerCoins(coinContainer)
+		if not coinContainer then return end
+		for _, child in ipairs(coinContainer:GetChildren()) do
+			local coinPart = ExtractCoinPart(child)
+			if coinPart and not seen[coinPart] then
+				seen[coinPart] = true
+				table.insert(list, coinPart)
 			end
+		end
+	end
+
+	AddContainerCoins(Workspace:FindFirstChild("CoinContainer"))
+
+	for _, mapObj in ipairs(Workspace:GetChildren()) do
+		local container = mapObj:FindFirstChild("CoinContainer")
+		if container then
+			AddContainerCoins(container)
 		end
 	end
 
 	if #list == 0 then
 		for _, obj in ipairs(Workspace:GetDescendants()) do
-			if obj:IsA("BasePart") and obj.Name == "CoinVisual" and IsValidCoinVisual(obj) then
-				table.insert(list, obj)
+			if obj.Name == "CoinContainer" then
+				AddContainerCoins(obj)
 			end
 		end
 	end
@@ -3285,14 +3866,24 @@ local function TouchCoinPart(char, hrp, coinPart)
 	end
 	if typeof(firetouchinterest) == "function" then
 		pcall(function()
-			if hrp and hrp:IsA("BasePart") then
-				firetouchinterest(hrp, coinPart, 0)
-				firetouchinterest(hrp, coinPart, 1)
+			local targets = {coinPart}
+			local parentObj = coinPart.Parent
+			if parentObj and parentObj:IsA("BasePart") and parentObj ~= coinPart then
+				table.insert(targets, parentObj)
 			end
-			for _, part in ipairs(char:GetDescendants()) do
-				if part:IsA("BasePart") and part.Parent and coinPart.Parent then
-					firetouchinterest(part, coinPart, 0)
-					firetouchinterest(part, coinPart, 1)
+
+			for _, target in ipairs(targets) do
+				if target and target.Parent then
+					if hrp and hrp:IsA("BasePart") then
+						firetouchinterest(hrp, target, 0)
+						firetouchinterest(hrp, target, 1)
+					end
+					for _, part in ipairs(char:GetDescendants()) do
+						if part:IsA("BasePart") and part.Parent then
+							firetouchinterest(part, target, 0)
+							firetouchinterest(part, target, 1)
+						end
+					end
 				end
 			end
 		end)
@@ -3311,7 +3902,9 @@ local function UpdateCoinAutoFarm(dt)
 		or not hum
 		or hum.Health <= 0 then
 		CurrentTargetCoinVisual = nil
-		SetCharacterFlightNoClip(char, false)
+		if State.CoinFarmActive then
+			SetCharacterFlightNoClip(char, false)
+		end
 		return
 	end
 
@@ -3321,7 +3914,8 @@ local function UpdateCoinAutoFarm(dt)
 		return
 	end
 
-	if IsCoinBagFull() then
+	local bagFull = IsCoinBagFull()
+	if bagFull and (State.Farming.KillAllWhenFullBag or State.Farming.ShootMurdererWhenFullBag or State.Farming.FlingMurdererWhenFullBag) then
 		CurrentTargetCoinVisual = nil
 		SetCharacterFlightNoClip(char, false)
 
@@ -3352,29 +3946,31 @@ local function UpdateCoinAutoFarm(dt)
 
 	SetCharacterFlightNoClip(char, true)
 
-	local stepDt = math.clamp(dt or (1 / 60), 0, 0.05)
+	local stepDt = math.clamp(dt or (1 / 60), 0.004, 0.05)
 	local speed = GetFarmSpeed()
 	local maxStep = speed * stepDt
-	local goalPos = CurrentTargetCoinVisual.Position + Vector3.new(0, 1.5, 0)
+	local yOffset = State.Farming.UndergroundMode and -2.6 or 1.2
+	local goalPos = CurrentTargetCoinVisual.Position + Vector3.new(0, yOffset, 0)
 	local delta = goalPos - currentPos
 	local dist = delta.Magnitude
 	local nextPos
 
-	if dist <= math.max(maxStep, 1.5) then
+	if dist <= math.max(maxStep, 1.2) then
 		nextPos = goalPos
 	else
 		nextPos = currentPos + (delta.Unit * maxStep)
 	end
 
+	local flatLook = GetHorizontalLookVector(hrp, hum)
 	pcall(function()
 		hum.PlatformStand = false
 		hum.Sit = false
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		hrp.CFrame = CFrame.new(nextPos)
+		hrp.CFrame = CFrame.lookAt(nextPos, nextPos + flatLook, Vector3.yAxis)
 	end)
 
-	if IsValidCoinVisual(CurrentTargetCoinVisual) and (CurrentTargetCoinVisual.Position - nextPos).Magnitude <= 6.0 then
+	if IsValidCoinVisual(CurrentTargetCoinVisual) and (CurrentTargetCoinVisual.Position - nextPos).Magnitude <= 7.5 then
 		TouchCoinPart(char, hrp, CurrentTargetCoinVisual)
 	end
 
@@ -3463,6 +4059,7 @@ do
 			Connect(roundEndEvent.OnClientEvent, function()
 				CurrentTargetCoinVisual = nil
 				SetCharacterFlightNoClip(Player.Character, false)
+				StabilizeAndResetCharacterState(Player.Character, Player.Character and Player.Character:FindFirstChildOfClass("Humanoid"))
 			end)
 		end
 	end
@@ -3554,30 +4151,24 @@ Fn.ShootAtMurderer = function()
 		return
 	end
 
-	local _, _, foundGun = FindGunTool()
-	if not foundGun then
+	local targetPlayer, targetHum, targetChar = FindMurdererHumanoid()
+	local targetPart = targetChar and GetMurdererRootPart(targetHum, targetChar)
+	if not targetPlayer or not targetPart then
 		return
 	end
 
-	local gunTool, equipped = EnsureGunEquipped(char, hum)
+	local gunTool, equipped = InstantEquipGun(char, hum)
 	if not gunTool or not equipped or gunTool.Parent ~= char then
 		return
 	end
 
-	char = Player.Character
-	hrp = char and char:FindFirstChild("HumanoidRootPart")
-	hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not char.Parent or not hrp or not hrp.Parent or not hum or hum.Health <= 0 then
-		return
-	end
-
-	local activePlayer, activePart, aimPos = GetMurdererAimTarget()
-	if not activePlayer or not activePlayer.Parent or not activePart or not activePart.Parent or not aimPos then
+	local freshPart, exactPos = GetCurrentExactCoordinates(targetPlayer, targetHum, targetChar, targetPart)
+	if not freshPart or not freshPart.Parent or not exactPos then
 		return
 	end
 
 	State.LastShootTick = tick()
-	FireGunAtHitbox(gunTool, hrp, activePlayer, activePart, activePart.CFrame.Position)
+	FireGunAtHitbox(gunTool, hrp, targetPlayer, freshPart, exactPos)
 end
 
 Fn.UpdateESP = function()
@@ -3678,6 +4269,29 @@ SpawnTracked(function()
 	end
 end)
 
+Connect(RunService.Stepped, function(_, dt)
+	if not State.Alive then return end
+	local char = Player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not hrp or not hum or hum.Health <= 0 then
+		if State.FlingAction.Active and Fn.StopTargetedFling then
+			Fn.StopTargetedFling()
+		end
+		return
+	end
+
+	if State.FlingAction.Active then
+		UpdateTargetedFling(char, hrp, hum, dt)
+	elseif State.Farming.AutoFarmCoin and State.Farming.FlingMurdererWhenFullBag and IsCoinBagFull() then
+		if not State.Farming.KillAllWhenFullBag and not State.Farming.ShootMurdererWhenFullBag then
+			UpdateFlingMurderer(char, hrp, hum, dt)
+		end
+	else
+		PreventBodyTiltAndLedgeStuck(char, hrp, hum, dt)
+	end
+end)
+
 Connect(RunService.Heartbeat, function(dt)
 	if not State.Alive then return end
 
@@ -3693,6 +4307,15 @@ Connect(RunService.Heartbeat, function(dt)
 	local char = Player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	local isMyFlingActive = State.FlingAction.Active
+		or (State.Farming.AutoFarmCoin and State.Farming.FlingMurdererWhenFullBag and IsCoinBagFull())
+
+	if State.Protection.AntiFling and not isMyFlingActive then
+		UpdateAntiFling(char, hrp, hum, dt)
+	elseif next(AntiFlingConstraints) ~= nil then
+		ClearAntiFlingConstraints()
+	end
 
 	if State.FlingAction.Active and char and hrp and hum and hum.Health > 0 then
 		UpdateTargetedFling(char, hrp, hum, dt)
@@ -3739,6 +4362,7 @@ Connect(RunService.RenderStepped, function(dt)
 			if UI.Tabs.Murderer then UI.Tabs.Murderer.BackgroundColor3 = rainbow end
 			if UI.Tabs.Troll then UI.Tabs.Troll.BackgroundColor3 = rainbow end
 			if UI.Tabs.Fling then UI.Tabs.Fling.BackgroundColor3 = rainbow end
+			if UI.Tabs.Protection then UI.Tabs.Protection.BackgroundColor3 = rainbow end
 			if UI.FarmSpeedSliderFill then
 				UI.FarmSpeedSliderFill.BackgroundColor3 = rainbow
 			end
@@ -3782,6 +4406,7 @@ local function SetupPlayer(p)
 	if not p then return end
 	Connect(p.CharacterRemoving, function()
 		if p == Player then
+			ClearAntiFlingConstraints()
 			CurrentTargetCoinVisual = nil
 			SetCharacterFlightNoClip(p.Character, false)
 			RestoreFlingCollision(p.Character)
@@ -3795,6 +4420,7 @@ local function SetupPlayer(p)
 	end)
 	Connect(p.CharacterAdded, function(newChar)
 		if p == Player then
+			ClearAntiFlingConstraints()
 			CurrentTargetCoinVisual = nil
 			SetCharacterFlightNoClip(newChar, false)
 			RestoreFlingCollision(newChar)
@@ -3806,6 +4432,7 @@ local function SetupPlayer(p)
 					local newHum = newChar:FindFirstChildOfClass("Humanoid")
 					CaptureInitialCharacterState(newChar, newHum)
 					RestoreOriginalState(newChar, newHum)
+					StabilizeAndResetCharacterState(newChar, newHum)
 				end
 			end)
 		end
