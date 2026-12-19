@@ -1,4 +1,4 @@
--- MM2 Snowflakes Mini GUI (Mobile / Delta - Zero-Lag Locked Farm)
+-- MM2 Snowflakes Mini GUI (Mobile / Delta - Anti-Freeze Locked Farm)
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -12,18 +12,18 @@ if not LocalPlayer then
 end
 local player = LocalPlayer
 
-local BASE_FLIGHT_SPEED = 34
 local DEFAULT_FARM_SPEED = 16
 local MIN_FARM_SPEED = 1
 local MAX_FARM_SPEED = 30
 local STEP_TIMEOUT = 4.5
 local FAILED_COIN_TTL = 4.0
+local FEET_INTO_COIN_OFFSET = 0.25 -- заглубление стоп внутрь CoinVisual
 
 -- ===================== AUTO GRAB GUN + SHOOT MURDERER (ON FULL BAG) =====================
 local GrabShootConfig = {
 	AutoGrabGun = false,
 	AutoShootOnFullBag = false,
-	GrabScanInterval = 0.85,
+	GrabScanInterval = 1.0,
 	GrabCooldown = 0.45,
 	GrabMaxAttempts = 3,
 	GrabReturnDelay = 0.012,
@@ -48,6 +48,7 @@ local state = {
 	accentIndex = 1,
 	transparency = 0.08,
 	farmSpeed = DEFAULT_FARM_SPEED,
+	baseWalkSpeed = DEFAULT_FARM_SPEED,
 	feetOffset = 3.0,
 	charParts = {},
 	savedCollide = {},
@@ -82,9 +83,13 @@ local lastFullBagShotT = 0
 local shootingBusy = false
 local dropAttempts = setmetatable({}, { __mode = "k" })
 local failedCoins = setmetatable({}, { __mode = "k" })
+local coinPartCache = setmetatable({}, { __mode = "k" })
 local coinRegistry = {}
 local playerRoundData = {}
 local playerConnections = {}
+
+local bagCacheValue = false
+local bagCacheUntil = 0
 
 local ACCENTS = {
 	Color3.fromRGB(0, 210, 255),
@@ -100,8 +105,28 @@ local ROLE_COLORS = {
 	Innocent = Color3.fromRGB(50, 190, 105),
 }
 
+local function getChar()
+	return LocalPlayer.Character
+end
+
+local function getHum()
+	local c = getChar()
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot()
+	local c = getChar()
+	return c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChildWhichIsA("BasePart"))
+end
+
 local function getEffectiveFlightSpeed()
-	return BASE_FLIGHT_SPEED * (state.farmSpeed / DEFAULT_FARM_SPEED)
+	local hum = getHum()
+	local normalSpeed = state.baseWalkSpeed
+	if hum and hum.WalkSpeed > 1 and hum.WalkSpeed <= 64 then
+		normalSpeed = hum.WalkSpeed
+		state.baseWalkSpeed = hum.WalkSpeed
+	end
+	return normalSpeed * (state.farmSpeed / DEFAULT_FARM_SPEED)
 end
 
 -- ========================
@@ -451,7 +476,7 @@ local function updateSliderFromX(x)
 end
 
 sliderTrack.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch then
 		draggingSlider = true
 		mainFrame.Draggable = false
 		updateSliderFromX(input.Position.X)
@@ -466,7 +491,7 @@ local inputChangedConn = UserInputService.InputChanged:Connect(function(input)
 end)
 
 local inputEndedConn = UserInputService.InputEnded:Connect(function(input)
-	if draggingSlider and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+	if draggingSlider and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType.Touch) then
 		draggingSlider = false
 		if not state.collapsed then
 			mainFrame.Draggable = true
@@ -477,26 +502,16 @@ end)
 -- ========================
 -- CHARACTER & ROUND DATA
 -- ========================
-local function getChar()
-	return LocalPlayer.Character
-end
-
-local function getHum()
-	local c = getChar()
-	return c and c:FindFirstChildOfClass("Humanoid")
-end
-
-local function getRoot()
-	local c = getChar()
-	return c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChildWhichIsA("BasePart"))
-end
-
 local function rebuildCharCache(c)
 	table.clear(state.charParts)
 	state.feetOffset = 3.0
+	state.baseWalkSpeed = DEFAULT_FARM_SPEED
 	if not c then return end
 	local root = c:FindFirstChild("HumanoidRootPart")
 	local hum = c:FindFirstChildOfClass("Humanoid")
+	if hum and hum.WalkSpeed > 1 and hum.WalkSpeed <= 64 then
+		state.baseWalkSpeed = hum.WalkSpeed
+	end
 	local lowestY = nil
 	for _, obj in ipairs(c:GetDescendants()) do
 		if obj:IsA("BasePart") then
@@ -732,14 +747,12 @@ local function ensureStabilizerGyro(root, cf)
 		if gyro then gyro:Destroy() end
 		gyro = Instance.new("BodyGyro")
 		gyro.Name = "MM2AntiSpinGyro"
-		gyro.MaxTorque = Vector3.new(1e7, 1e7, 1e7)
-		gyro.P = 1e6
-		gyro.D = 1e5
+		gyro.MaxTorque = Vector3.new(1e6, 1e6, 1e6)
+		gyro.P = 5e5
+		gyro.D = 5e4
 		gyro.CFrame = cf or root.CFrame
 		gyro.Parent = root
 		state.stabilizerGyro = gyro
-	elseif cf then
-		gyro.CFrame = cf
 	end
 end
 
@@ -767,15 +780,10 @@ local function setAntiSpinLock(active, targetCFrame)
 			end
 			state.spinLockConn = RunService.Heartbeat:Connect(function()
 				if not running then return end
-				local r, h = getRoot(), getHum()
-				if h and h.Parent then
-					h.AutoRotate = false
-					h.PlatformStand = true
-				end
+				local r = getRoot()
 				if r then zeroAngularVelocity(r) end
 			end)
-		elseif root and targetCFrame then
-			ensureStabilizerGyro(root, targetCFrame)
+		elseif root then
 			zeroAngularVelocity(root)
 		end
 	else
@@ -1032,6 +1040,9 @@ local function registerCoinCandidate(desc)
 		local p = desc.Parent
 		if p and p.Name == "Coin_Server" then
 			coinRegistry[desc] = true
+			if desc:IsA("BasePart") then
+				coinPartCache[desc] = desc
+			end
 		end
 	end
 end
@@ -1069,6 +1080,7 @@ end)
 
 local descRemovedConn = workspace.DescendantRemoving:Connect(function(desc)
 	coinRegistry[desc] = nil
+	coinPartCache[desc] = nil
 end)
 
 task.spawn(function()
@@ -1157,19 +1169,28 @@ local function tryShootMurdererOnFullBag()
 end
 
 -- ========================
--- FULL BAG DETECTION
+-- FULL BAG DETECTION (CACHED)
 -- ========================
 local function isBagFull()
+	local now = os.clock()
+	if now < bagCacheUntil then return bagCacheValue end
+	bagCacheUntil = now + 0.22
+
 	local pg = player:FindFirstChild("PlayerGui")
 	local main = pg and pg:FindFirstChild("MainGUI")
 	local gameGui = main and main:FindFirstChild("Game")
 	local coinBags = gameGui and gameGui:FindFirstChild("CoinBags")
-	if not coinBags then return false end
-	for _, desc in ipairs(coinBags:GetDescendants()) do
-		if desc:IsA("GuiObject") and desc.Visible and (desc.Name == "FullBagIcon" or desc.Name == "FullBagNotification") then
+	if not coinBags then
+		bagCacheValue = false
+		return false
+	end
+	for _, ch in ipairs(coinBags:GetChildren()) do
+		if ch:IsA("GuiObject") and ch.Visible and (ch.Name == "FullBagIcon" or ch.Name == "FullBagNotification") then
+			bagCacheValue = true
 			return true
 		end
 	end
+	bagCacheValue = false
 	return false
 end
 
@@ -1307,8 +1328,18 @@ local function tryMurdererKnifeKillOnFullBag()
 end
 
 -- ========================
--- ANIMATION LOCK, NOCLIP & ZERO-LAG FLIGHT
+-- ANIMATION LOCK, NOCLIP & ANTI-FREEZE FLIGHT
 -- ========================
+local function stopCurrentTracks(hum)
+	if not hum or not hum.Parent then return end
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if animator then
+		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+			track:Stop(0)
+		end
+	end
+end
+
 local function setFlightAnimationLock(active, char, hum)
 	char = char or getChar()
 	hum = hum or getHum()
@@ -1322,14 +1353,7 @@ local function setFlightAnimationLock(active, char, hum)
 					animScript.Disabled = true
 				end
 			end
-		end
-		if hum and hum.Parent then
-			local animator = hum:FindFirstChildOfClass("Animator")
-			if animator then
-				for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-					track:Stop(0)
-				end
-			end
+			stopCurrentTracks(hum)
 		end
 		setAntiSpinLock(true)
 	else
@@ -1402,11 +1426,17 @@ local function isCoinBlacklisted(coin)
 	return true
 end
 
-local function getCoinPosition(inst)
+local function getCoinPart(inst)
 	if not inst or not inst.Parent then return nil end
-	if inst:IsA("BasePart") then return inst.Position end
+	local cached = coinPartCache[inst]
+	if cached and cached.Parent then return cached end
+	if inst:IsA("BasePart") then
+		coinPartCache[inst] = inst
+		return inst
+	end
 	local part = inst:FindFirstChildWhichIsA("BasePart")
-	return part and part.Position or nil
+	if part then coinPartCache[inst] = part end
+	return part
 end
 
 local function isCoinValid(coin, ignoreBlacklist)
@@ -1416,15 +1446,29 @@ local function isCoinValid(coin, ignoreBlacklist)
 	local p = coin.Parent
 	if not p or p.Name ~= "Coin_Server" then return false end
 	if coin:IsA("BasePart") and coin.Transparency >= 0.999 then return false end
-	return getCoinPosition(coin) ~= nil
+	return getCoinPart(coin) ~= nil
+end
+
+local function buildFeetInsideCoinCFrame(feetPos, coinPos, feetOff)
+	local rootY = coinPos.Y + feetOff - FEET_INTO_COIN_OFFSET
+	local nextRootPos = Vector3.new(feetPos.X, rootY, feetPos.Z)
+	local flatTarget = Vector3.new(coinPos.X, rootY, coinPos.Z)
+	if (flatTarget - nextRootPos).Magnitude < 1e-4 then
+		return CFrame.new(nextRootPos)
+	end
+	return CFrame.lookAt(nextRootPos, flatTarget)
 end
 
 local function pickNextTarget(feetPos)
 	local bestCoin, bestPos, bestScore = nil, nil, math.huge
 	local moveDir = state.lastFlightDir
+	local checked = 0
 	for coin in pairs(coinRegistry) do
+		checked += 1
+		if checked > 250 then break end
 		if isCoinValid(coin, false) then
-			local pos = getCoinPosition(coin)
+			local part = getCoinPart(coin)
+			local pos = part and part.Position
 			if pos then
 				local delta = pos - feetPos
 				local dist = delta.Magnitude
@@ -1448,7 +1492,7 @@ end
 
 local function pulseTouchCoin(root, coin)
 	if typeof(firetouchinterest) ~= "function" or not root or not coin or not coin.Parent then return end
-	local targetPart = coin:IsA("BasePart") and coin or coin:FindFirstChildWhichIsA("BasePart")
+	local targetPart = getCoinPart(coin)
 	if targetPart then
 		firetouchinterest(root, targetPart, 0)
 		firetouchinterest(root, targetPart, 1)
@@ -1483,12 +1527,13 @@ local function flyToCoin(entry)
 			markCoinFailed(coin)
 			break
 		end
-		local coinPos = getCoinPosition(coin)
-		if not coinPos or not root.Parent then break end
+		local part = getCoinPart(coin)
+		if not part or not root.Parent then break end
+		local coinPos = part.Position
 
-		local feetY = root.Position.Y - feetOff
-		local feetPos = Vector3.new(root.Position.X, feetY, root.Position.Z)
-		local delta = coinPos - feetPos
+		local feetPos = Vector3.new(root.Position.X, root.Position.Y - feetOff, root.Position.Z)
+		local targetFeetPos = Vector3.new(coinPos.X, coinPos.Y - FEET_INTO_COIN_OFFSET, coinPos.Z)
+		local delta = targetFeetPos - feetPos
 		local dist = delta.Magnitude
 
 		if dist <= 2.2 and not pulsed then
@@ -1496,42 +1541,38 @@ local function flyToCoin(entry)
 			pulseTouchCoin(root, coin)
 		end
 
-		if dist <= 0.6 then
-			local nextRootPos = Vector3.new(coinPos.X, coinPos.Y + feetOff, coinPos.Z)
-			local flatTarget = Vector3.new(coinPos.X, nextRootPos.Y, coinPos.Z)
-			local finalCF = (flatTarget - nextRootPos).Magnitude > 1e-4 and CFrame.lookAt(nextRootPos, flatTarget) or CFrame.new(nextRootPos)
+		if dist <= 0.85 then
+			local finalCF = buildFeetInsideCoinCFrame(targetFeetPos, coinPos, feetOff)
 			root.AssemblyLinearVelocity = Vector3.zero
-			zeroAngularVelocity(root)
+			root.AssemblyAngularVelocity = Vector3.zero
 			root.CFrame = finalCF
-			ensureStabilizerGyro(root, finalCF)
 			pulseTouchCoin(root, coin)
 			completed = true
 			break
 		end
 
 		local dt = RunService.Heartbeat:Wait()
+		if dt > 0.25 then dt = 0.05 end -- защита от скачка dt после микро-фриза
 		if not canAutoFarmNow() or isBagFull() or disappeared or not isCoinValid(coin, true) then break end
 
-		coinPos = getCoinPosition(coin)
-		if not coinPos or not root.Parent then break end
+		part = getCoinPart(coin)
+		if not part or not root.Parent then break end
+		coinPos = part.Position
 
-		feetY = root.Position.Y - feetOff
-		feetPos = Vector3.new(root.Position.X, feetY, root.Position.Z)
-		delta = coinPos - feetPos
+		feetPos = Vector3.new(root.Position.X, root.Position.Y - feetOff, root.Position.Z)
+		targetFeetPos = Vector3.new(coinPos.X, coinPos.Y - FEET_INTO_COIN_OFFSET, coinPos.Z)
+		delta = targetFeetPos - feetPos
 		dist = delta.Magnitude
 
 		local dir = delta.Unit
 		state.lastFlightDir = dir
 		local step = math.min(dist, getEffectiveFlightSpeed() * dt)
 		local nextFeet = feetPos + dir * step
-		local nextRootPos = Vector3.new(nextFeet.X, nextFeet.Y + feetOff, nextFeet.Z)
-		local flatTarget = Vector3.new(coinPos.X, nextRootPos.Y, coinPos.Z)
-		local nextCF = (flatTarget - nextRootPos).Magnitude > 1e-4 and CFrame.lookAt(nextRootPos, flatTarget) or CFrame.new(nextRootPos)
+		local nextCF = buildFeetInsideCoinCFrame(nextFeet, coinPos, feetOff)
 
 		root.AssemblyLinearVelocity = Vector3.zero
-		zeroAngularVelocity(root)
+		root.AssemblyAngularVelocity = Vector3.zero
 		root.CFrame = nextCF
-		ensureStabilizerGyro(root, nextCF)
 	end
 
 	disconnectTargetSignals()
@@ -1609,7 +1650,7 @@ local function setEnabled(val)
 				continue
 			end
 
-			statusLabel.Text = string.format("Статус: цель зафиксирована (%d st)", math.floor((target.pos - feetPos).Magnitude))
+			statusLabel.Text = string.format("Статус: стопы -> CoinVisual (%d st)", math.floor((target.pos - feetPos).Magnitude))
 			flyToCoin(target)
 		end
 		state.loopThread = nil
