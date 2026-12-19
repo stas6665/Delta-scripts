@@ -2,7 +2,7 @@
 -- Auto Farm CoinVisual + Speed Slider (1..30, default 16) + FullBag Stop + Gun Handle Anti-Stuck
 -- + Strict Auto Grab Gun + Shoot Murderer (ON FULL BAG) + Toggleable Murderer Knife KillAll (Full Bag Only)
 -- + Round/Alive/Role Gate + Disable Flight Animations + Flat Face CoinVisual + Feet Touch CoinVisual
--- + Strict CoinVisual Presence Check + Anti-Spin Character Lock + Role ESP + Smart Cluster Farm
+-- + Strict CoinVisual Presence Check + Anti-Spin Character Lock + Role ESP + Low-Lag Locked Target Farm
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -22,15 +22,14 @@ local BASE_FLIGHT_SPEED = 34
 local DEFAULT_FARM_SPEED = 16
 local MIN_FARM_SPEED = 1
 local MAX_FARM_SPEED = 30
-local STEP_TIMEOUT = 2.1
-local FAILED_COIN_TTL = 3.0
-local COIN_CACHE_TTL = 0.12
+local STEP_TIMEOUT = 4.5
+local FAILED_COIN_TTL = 4.0
 
 -- ===================== AUTO GRAB GUN + SHOOT MURDERER (ON FULL BAG) =====================
 local GrabShootConfig = {
 	AutoGrabGun = false,
 	AutoShootOnFullBag = false,
-	GrabScanInterval = 0.25,
+	GrabScanInterval = 0.5,
 	GrabCooldown = 0.45,
 	GrabMaxAttempts = 3,
 	GrabReturnDelay = 0.012,
@@ -55,11 +54,11 @@ local state = {
 	accentIndex = 1,
 	transparency = 0.08,
 	farmSpeed = DEFAULT_FARM_SPEED,
+	charParts = {},
 	savedCollide = {},
 	savedAnimDisabled = nil,
 	savedAutoRotate = nil,
 	savedPlatformStand = nil,
-	savedHumState = nil,
 	flightAnimLocked = false,
 	spinLockConn = nil,
 	stabilizerGyro = nil,
@@ -68,6 +67,7 @@ local state = {
 	targetChangedConn = nil,
 	targetDestroyingConn = nil,
 	lastFlightDir = Vector3.zero,
+	activeTarget = nil,
 }
 
 local roundState = {
@@ -88,7 +88,7 @@ local lastFullBagShotT = 0
 local shootingBusy = false
 local dropAttempts = setmetatable({}, { __mode = "k" })
 local failedCoins = setmetatable({}, { __mode = "k" })
-local coinCache = { items = {}, updatedAt = 0 }
+local coinRegistry = {} -- [inst] = true
 local playerRoundData = {}
 local playerConnections = {}
 
@@ -511,6 +511,16 @@ local function getRoot()
 	return c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChildWhichIsA("BasePart"))
 end
 
+local function rebuildCharParts(c)
+	table.clear(state.charParts)
+	if not c then return end
+	for _, obj in ipairs(c:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			table.insert(state.charParts, obj)
+		end
+	end
+end
+
 local function isCharAlive(c)
 	if not c or not c.Parent then return false end
 	local h = c:FindFirstChildOfClass("Humanoid")
@@ -666,30 +676,18 @@ local function clearAllESP()
 	for p in pairs(roundState.ActiveESP) do
 		removeESP(p)
 	end
-	for _, p in ipairs(Players:GetPlayers()) do
-		local char = p.Character
-		if char then
-			for _, child in ipairs(char:GetChildren()) do
-				if child:IsA("Highlight") then
-					pcall(function() child:Destroy() end)
-				end
-			end
-			for _, partName in ipairs({ "Head", "HumanoidRootPart" }) do
-				local part = char:FindFirstChild(partName)
-				if part then
-					for _, child in ipairs(part:GetChildren()) do
-						if child:IsA("BillboardGui") then
-							pcall(function() child:Destroy() end)
-						end
-					end
-				end
-			end
-		end
-	end
 end
 
 local function updateESP()
 	if not running then return end
+	local anyEsp = ESPConfig.Murderer or ESPConfig.Sheriff or ESPConfig.Hero or ESPConfig.Innocent
+	if not anyEsp then
+		if next(roundState.ActiveESP) ~= nil then
+			clearAllESP()
+		end
+		return
+	end
+
 	syncHeroStates()
 
 	for _, p in ipairs(Players:GetPlayers()) do
@@ -958,8 +956,8 @@ task.spawn(function()
 			table.clear(roundState.HeroPlayers)
 			table.clear(roundState.TrackedDrops)
 			table.clear(playerRoundData)
-			coinCache.updatedAt = 0
-			table.clear(coinCache.items)
+			table.clear(coinRegistry)
+			state.activeTarget = nil
 			resetKnifeAnchor()
 			clearAllESP()
 		end)
@@ -993,6 +991,7 @@ task.spawn(function()
 		roundEnd.OnClientEvent:Connect(function()
 			if not running then return end
 			roundState.RoundActive = false
+			state.activeTarget = nil
 			resetKnifeAnchor()
 		end)
 	end
@@ -1113,8 +1112,19 @@ local function grabGunDrop(drop)
 	grabbingDrop = false
 end
 
-local grabConn = workspace.DescendantAdded:Connect(function(desc)
-	if running and isMapGunDrop(desc) then
+local function registerCoinCandidate(desc)
+	if desc and desc.Name == "CoinVisual" and desc.Parent and desc.Parent.Name == "Coin_Server" then
+		coinRegistry[desc] = true
+	end
+end
+
+local descAddedConn = workspace.DescendantAdded:Connect(function(desc)
+	if not running then return end
+	if desc.Name == "CoinVisual" then
+		registerCoinCandidate(desc)
+		return
+	end
+	if isMapGunDrop(desc) then
 		if not roundState.TrackedDrops[desc] then
 			roundState.TrackedDrops[desc] = true
 			desc.Touched:Connect(function(hit)
@@ -1136,6 +1146,12 @@ local grabConn = workspace.DescendantAdded:Connect(function(desc)
 		if GrabShootConfig.AutoGrabGun then
 			task.defer(function() grabGunDrop(desc) end)
 		end
+	end
+end)
+
+local descRemovedConn = workspace.DescendantRemoving:Connect(function(desc)
+	if coinRegistry[desc] then
+		coinRegistry[desc] = nil
 	end
 end)
 
@@ -1520,12 +1536,6 @@ local function setFlightAnimationLock(active, char, hum)
 			end
 		end
 
-		if char then
-			local animScript = char:FindFirstChild("Animate")
-			if animScript and (animScript:IsA("LocalScript") or animScript:IsA("Script")) and not animScript.Disabled then
-				pcall(function() animScript.Disabled = true end)
-			end
-		end
 		if hum and hum.Parent then
 			local animator = hum:FindFirstChildOfClass("Animator")
 			if animator then
@@ -1557,22 +1567,22 @@ local function setNoclip(active)
 	local char = getChar()
 	if active then
 		if state.noclipConn then return end
+		rebuildCharParts(char)
 		table.clear(state.savedCollide)
-		if char then
-			for _, obj in ipairs(char:GetDescendants()) do
-				if obj:IsA("BasePart") then
-					state.savedCollide[obj] = obj.CanCollide
-					obj.CanCollide = false
-				end
+		for _, part in ipairs(state.charParts) do
+			if part and part.Parent then
+				state.savedCollide[part] = part.CanCollide
+				part.CanCollide = false
 			end
 		end
 		state.noclipConn = RunService.Stepped:Connect(function()
-			local c = getChar()
-			if not c then return end
-			for _, obj in ipairs(c:GetDescendants()) do
-				if obj:IsA("BasePart") and obj.CanCollide then
-					state.savedCollide[obj] = state.savedCollide[obj] or false
-					obj.CanCollide = false
+			for i = #state.charParts, 1, -1 do
+				local part = state.charParts[i]
+				if not part or not part.Parent then
+					table.remove(state.charParts, i)
+				elseif part.CanCollide then
+					state.savedCollide[part] = state.savedCollide[part] or false
+					part.CanCollide = false
 				end
 			end
 		end)
@@ -1602,6 +1612,7 @@ local function disconnectTargetSignals()
 end
 
 local function cancelFlight()
+	state.activeTarget = nil
 	disconnectTargetSignals()
 	setFlightAnimationLock(false, getChar(), getHum())
 	if not roundState.KnifeAnchorCFrame then
@@ -1642,8 +1653,7 @@ local function getFeetOffsetFromRoot(char, hum, root)
 	if not root then return 3.0 end
 	local lowestY = nil
 	if char then
-		local footNames = { "LeftFoot", "RightFoot", "Left Leg", "Right Leg" }
-		for _, name in ipairs(footNames) do
+		for _, name in ipairs({ "LeftFoot", "RightFoot", "Left Leg", "Right Leg" }) do
 			local part = char:FindFirstChild(name)
 			if part and part:IsA("BasePart") then
 				local bottom = part.Position.Y - (part.Size.Y * 0.5)
@@ -1678,27 +1688,18 @@ local function buildFeetTouchCoinCFrame(root, hum, nextFeetPos, coinPos)
 	return CFrame.lookAt(nextRootPos, flatTarget)
 end
 
-local function pulseTouchCoin(char, root, coin)
-	if typeof(firetouchinterest) ~= "function" or not char or not coin or not coin.Parent then return end
+local function pulseTouchCoin(root, coin)
+	if typeof(firetouchinterest) ~= "function" or not root or not coin or not coin.Parent then return end
 	local targetPart = coin:IsA("BasePart") and coin or coin:FindFirstChildWhichIsA("BasePart", true)
 	if not targetPart then return end
 	pcall(function()
-		if root and root:IsA("BasePart") then
-			firetouchinterest(root, targetPart, 0)
-			firetouchinterest(root, targetPart, 1)
-		end
-		for _, name in ipairs({ "LeftFoot", "RightFoot", "Left Leg", "Right Leg" }) do
-			local foot = char:FindFirstChild(name)
-			if foot and foot:IsA("BasePart") then
-				firetouchinterest(foot, targetPart, 0)
-				firetouchinterest(foot, targetPart, 1)
-			end
-		end
+		firetouchinterest(root, targetPart, 0)
+		firetouchinterest(root, targetPart, 1)
 	end)
 end
 
 -- ========================
--- COIN DISCOVERY & SMART CLUSTER ROUTING
+-- COIN DISCOVERY (LOW-LAG REGISTRY)
 -- ========================
 local function isCoinValid(coin, ignoreBlacklist)
 	if not coin or not coin.Parent then return false end
@@ -1711,39 +1712,41 @@ local function isCoinValid(coin, ignoreBlacklist)
 	return getCoinPosition(coin) ~= nil
 end
 
-local function collectCoinVisuals(forceRefresh)
-	local now = os.clock()
-	if not forceRefresh and (now - coinCache.updatedAt) <= COIN_CACHE_TTL and #coinCache.items > 0 then
-		local valid = {}
-		for _, entry in ipairs(coinCache.items) do
-			if isCoinValid(entry.inst, false) then
-				local pos = getCoinPosition(entry.inst)
+local function seedCoinRegistry()
+	table.clear(coinRegistry)
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		registerCoinCandidate(obj)
+	end
+end
+
+local function collectCoinVisuals()
+	local list = {}
+	for coin in pairs(coinRegistry) do
+		if isCoinValid(coin, false) then
+			local pos = getCoinPosition(coin)
+			if pos then
+				table.insert(list, { inst = coin, pos = pos })
+			end
+		else
+			coinRegistry[coin] = nil
+		end
+	end
+	if #list == 0 then
+		seedCoinRegistry()
+		for coin in pairs(coinRegistry) do
+			if isCoinValid(coin, false) then
+				local pos = getCoinPosition(coin)
 				if pos then
-					table.insert(valid, { inst = entry.inst, pos = pos })
+					table.insert(list, { inst = coin, pos = pos })
 				end
 			end
 		end
-		if #valid > 0 then
-			return valid
-		end
 	end
-
-	local list = {}
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj.Name == "CoinVisual" and isCoinValid(obj, false) then
-			local pos = getCoinPosition(obj)
-			if pos then
-				table.insert(list, { inst = obj, pos = pos })
-			end
-		end
-	end
-	coinCache.items = list
-	coinCache.updatedAt = now
 	return list
 end
 
 local function pickNextTarget(feetPos)
-	local coins = collectCoinVisuals(false)
+	local coins = collectCoinVisuals()
 	if #coins == 0 then return nil end
 
 	local bestEntry = nil
@@ -1762,11 +1765,10 @@ local function pickNextTarget(feetPos)
 
 		local alignBonus = 0
 		if moveDir.Magnitude > 0.1 and dist > 0.01 then
-			local dot = math.clamp(delta.Unit:Dot(moveDir), -1, 1)
-			alignBonus = dot * 10
+			alignBonus = math.clamp(delta.Unit:Dot(moveDir), -1, 1) * 8
 		end
 
-		local score = (-dist * 1.15) + (neighbors * 14) + alignBonus
+		local score = (-dist * 1.2) + (neighbors * 12) + alignBonus
 		if score > bestScore then
 			bestScore = score
 			bestEntry = entry
@@ -1777,7 +1779,7 @@ local function pickNextTarget(feetPos)
 end
 
 -- ========================
--- TRAJECTORY FLIGHT
+-- TRAJECTORY FLIGHT (LOCKED TO FIRST COIN)
 -- ========================
 local function flyToCoin(entry)
 	local char = getChar()
@@ -1788,6 +1790,7 @@ local function flyToCoin(entry)
 	local coin = entry.inst
 	if not isCoinValid(coin, false) then return false end
 
+	state.activeTarget = coin
 	setNoclip(true)
 	setFlightAnimationLock(true, char, hum)
 
@@ -1805,7 +1808,7 @@ local function flyToCoin(entry)
 	local t0 = os.clock()
 	local completed = false
 	local abortReason = nil
-	local stuckTicks = 0
+	local pulsed = false
 
 	while canAutoFarmNow() and not isBagFull() and not disappeared and isCoinValid(coin, true) do
 		if os.clock() - t0 > STEP_TIMEOUT then
@@ -1819,23 +1822,22 @@ local function flyToCoin(entry)
 			break
 		end
 
-		setFlightAnimationLock(true, char, hum)
-
 		local feetPos = getCurrentFeetPosition(char, hum, root)
 		local delta = coinPos - feetPos
 		local dist = delta.Magnitude
 
-		if dist <= 2.4 then
-			pulseTouchCoin(char, root, coin)
+		if dist <= 2.2 and not pulsed then
+			pulsed = true
+			pulseTouchCoin(root, coin)
 		end
 
-		if dist <= 0.45 then
+		if dist <= 0.55 then
 			local finalCF = buildFeetTouchCoinCFrame(root, hum, coinPos, coinPos)
 			root.AssemblyLinearVelocity = Vector3.zero
 			zeroAngularVelocity(root)
 			root.CFrame = finalCF
 			ensureStabilizerGyro(root, finalCF)
-			pulseTouchCoin(char, root, coin)
+			pulseTouchCoin(root, coin)
 			completed = true
 			break
 		end
@@ -1847,16 +1849,10 @@ local function flyToCoin(entry)
 		end
 
 		if isGunMuzzleStuckOnAction(char, coin) then
-			stuckTicks += 1
 			root.AssemblyLinearVelocity = Vector3.zero
 			zeroAngularVelocity(root)
-			if stuckTicks >= 10 then
-				abortReason = "timeout"
-				break
-			end
 			continue
 		end
-		stuckTicks = 0
 
 		coinPos = getCoinPosition(coin)
 		if not coinPos or not root.Parent then
@@ -1880,6 +1876,7 @@ local function flyToCoin(entry)
 	end
 
 	disconnectTargetSignals()
+	state.activeTarget = nil
 
 	if abortReason == "timeout" then
 		markCoinFailed(coin)
@@ -1910,6 +1907,7 @@ local function setEnabled(val)
 		return
 	end
 
+	seedCoinRegistry()
 	toggleBtn.Text = "Auto Farm Snowflakes: ON"
 	toggleBtn.BackgroundColor3 = Color3.fromRGB(24, 58, 48)
 	toggleStroke.Color = ACCENTS[state.accentIndex]
@@ -1971,16 +1969,15 @@ local function setEnabled(val)
 				cancelFlight()
 				setAntiSpinLock(false)
 				statusLabel.Text = "Статус: CoinVisual не найдены"
-				task.wait(0.25)
+				task.wait(0.3)
 				continue
 			end
 
 			local d = math.floor((target.pos - feetPos).Magnitude)
-			statusLabel.Text = string.format("Статус: кластер -> CoinVisual (%d st)", d)
+			statusLabel.Text = string.format("Статус: цель зафиксирована (%d st)", d)
 			local reached = flyToCoin(target)
 			if not reached then
-				coinCache.updatedAt = 0
-				statusLabel.Text = "Статус: цель пропала, переключение..."
+				statusLabel.Text = "Статус: цель пропала/таймаут, следующая..."
 				continue
 			end
 		end
@@ -2082,7 +2079,8 @@ end)
 closeBtn.MouseButton1Click:Connect(function()
 	running = false
 	draggingSlider = false
-	if grabConn then grabConn:Disconnect() end
+	if descAddedConn then descAddedConn:Disconnect() end
+	if descRemovedConn then descRemovedConn:Disconnect() end
 	if inputChangedConn then inputChangedConn:Disconnect() end
 	if inputEndedConn then inputEndedConn:Disconnect() end
 	for _, conn in ipairs(playerConnections) do
@@ -2099,15 +2097,17 @@ local function hookPlayer(p)
 		removeESP(p)
 		roundState.HeroPlayers[p] = nil
 		if p == player then
+			table.clear(state.charParts)
 			cancelFlight()
 			resetKnifeAnchor()
 			setAntiSpinLock(false)
 		end
 	end))
-	table.insert(playerConnections, p.CharacterAdded:Connect(function()
+	table.insert(playerConnections, p.CharacterAdded:Connect(function(c)
 		removeESP(p)
 		roundState.HeroPlayers[p] = nil
 		if p == player then
+			rebuildCharParts(c)
 			cancelFlight()
 			resetKnifeAnchor()
 			setAntiSpinLock(false)
@@ -2119,6 +2119,7 @@ local function hookPlayer(p)
 end
 
 for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
+if getChar() then rebuildCharParts(getChar()) end
 table.insert(playerConnections, Players.PlayerAdded:Connect(hookPlayer))
 table.insert(playerConnections, Players.PlayerRemoving:Connect(function(p)
 	removeESP(p)
