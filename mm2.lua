@@ -1,257 +1,299 @@
+--!strict
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
-local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
-local CoreGui = game:GetService("CoreGui")
+local GuiService = game:GetService("GuiService")
+local ContextActionService = game:GetService("ContextActionService")
+local CollectionService = game:GetService("CollectionService")
 
-local LocalPlayer = Players.LocalPlayer
-if not LocalPlayer then
-	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
-	LocalPlayer = Players.LocalPlayer
-end
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
 
-local PARENT = (function()
-	if typeof(gethui) == "function" then
-		local ok, res = pcall(gethui)
-		if ok and res then return res end
-	end
-	local okCore, core = pcall(function() return CoreGui end)
-	if okCore and core then return core end
-	return LocalPlayer:WaitForChild("PlayerGui")
-end)()
+local CONFIG = {
+	DefaultFarmSpeed = 16,
+	MinFarmSpeed = 4,
+	MaxFarmSpeed = 80,
+	ClusterRadius = 17,
+	TeleportDelay = 1.6,
+	AlternateCooldown = false,
+	SecondaryCooldown = 2.0,
+	FountainScanDelay = 1.5,
+	ReturnDelay = 0.08,
+	StrictRoundCheck = true,
+	CoinScanInterval = 1.0,
+	ToggleKey = Enum.KeyCode.RightShift,
+	FountainColor = Color3.fromRGB(152, 194, 219),
+	FountainTransparency = 0.25,
+	InstantTouchRadius = 0,
+	FootContactInset = 0.08,
+	ForefootOffset = 0.55,
+	CoinApproachDistance = 3.2,
+	CoinPullSnapDistance = 1.35,
+	CoinPullSpeed = 88,
+	CoinPullDuration = 0.18,
+	LockControlsDuringFarm = true,
+	AutoFarmNoClip = true,
+	AutoFarmNoClipRadius = 24,
+	AntiKickEnabled = false,
+	AntiKickPulseInterval = 45,
+	AntiKickCameraJitterRad = 0.001,
+	AntiKickUseVirtualUser = false,
+	AntiKickUseVirtualInput = false,
+	AntiKickDisableDefaultIdled = false,
 
-do
-	local old = PARENT:FindFirstChild("MM2GrabAndShootGui")
-	if old then old:Destroy() end
-end
-
-local CFG = {
-	-- Auto Grab Gun
-	GrabEnabledDefault = true,
-	GrabScanInterval = 0.08,
-	GrabCooldown = 0.35,
-	GrabMaxAttempts = 4,
-	GrabReturnDelay = 0.015,
-
-	-- Shoot Murderer
+	-- Full Bag Triggers
 	AutoShootFullBagDefault = false,
-	AutoShootScanInterval = 0.14,
-	AutoShootBurstInterval = 0.12,
-	ShotCooldown = 0.65,
-	TapDebounce = 0.14,
-	MaxLeadTime = 0.35,
-	MinLeadTime = 0.015,
-	BulletSpeed = 1200,
-	MaxShotDistance = 350,
-	GravityInfluence = 1.0,
-	Hotkey = Enum.KeyCode.F,
-
-	-- Kill All (when full bag)
 	KillAllWhenFullBagDefault = false,
-	KillAllScanInterval = 0.16,
+	FullBagPollInterval = 0.22,
+	AutoShootBurstInterval = 0.14,
+	ShotCooldown = 0.65,
+	MaxShotDistance = 350,
+	BulletSpeed = 1200,
+	GravityInfluence = 1.0,
+	HandleClearRadius = 1.15,
+	SafeTpMaxRadius = 14,
 	KillAllEquipInterval = 0.08,
 	KillAllDefaultCooldown = 0.25,
-
-	-- Anti-AFK (input + screen taps)
-	AntiAFKDefault = false,
-	AntiAFKInterval = 28,
-	AntiAFKTapJitterPx = 18,
-
-	-- Handle wall-avoidance & safe TP
-	HandleClearRadius = 1.15,
-	HandleRaycastMargin = 0.65,
-	SafeTpMaxRadius = 14,
-	SafeTpReturnAfterKill = true,
-
-	-- Динамический учёт прыжков, скорости и мгновенного ре-прыжка после приземления
-	RejumpWindow = 0.22,
-	RejumpBlend = 0.70,
-	JumpImpulseBlend = 0.55,
-	HorizontalAccelBlend = 0.25,
-	MaxVerticalOffset = 32,
-	MaxHorizontalOffset = 45,
-	FloorRayDepth = 12,
+	ReturnToAnchorAfterFullBag = true,
 }
 
-local State = {
-	AutoGrab = CFG.GrabEnabledDefault,
-	AutoShootFullBag = CFG.AutoShootFullBagDefault,
-	KillAllWhenFullBag = CFG.KillAllWhenFullBagDefault,
-	AntiAFK = CFG.AntiAFKDefault,
-}
-
-local Connections = {}
-local function addConn(conn)
-	table.insert(Connections, conn)
-	return conn
+local stateHolder = (getgenv and getgenv() or _G) :: any
+if stateHolder.__WinterFountainFarmCleanup then
+	pcall(stateHolder.__WinterFountainFarmCleanup)
 end
 
-local function getChar() return LocalPlayer.Character end
-local function getHum()
-	local c = getChar()
-	return c and c:FindFirstChildOfClass("Humanoid")
-end
-local function getRoot()
-	local c = getChar()
-	return c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChildWhichIsA("BasePart"))
-end
-
-local roundData = {}
-local velHist = setmetatable({}, { __mode = "k" })
-local motionState = setmetatable({}, { __mode = "k" })
-local dropAttempts = setmetatable({}, { __mode = "k" })
-
-local grabbing, lastGrabT = false, 0
-local lastShotT, lastTapT, busy = 0, 0, false
-local autoShootLoopActive = false
-local killAllLoopActive = false
-local lastKnifeEquipT, lastKnifeAttackT = 0, 0
-local cachedMurd, cachedMurdT = nil, 0
-local cachedParts, cachedPartsChar, cachedPartsT = {}, nil, 0
-
+local connections: { RBXScriptConnection } = {}
+local farmingEnabled = false
+local farmThread: thread? = nil
+local fullBagWatcherThread: thread? = nil
+local fullBagActionActive = false
+local stopAdvancedAntiKick: (() -> ())? = nil
+local fountainAnchorCFrame: CFrame? = nil
+local cycleIndex = 0
+local controlsLocked = false
+local collectedCoinIds: { [string]: boolean } = {}
 local bagFullByRemote = false
 local bagCurrentCoins = 0
 local bagMaxCoins = 0
-local panelRef = nil
+local activeBagId: string? = nil
+local activeCurrencyId: string? = nil
+local farmElapsedSec = 0
+local sessionCollected = 0
 
--- ===================== ANTI-AFK (INPUT + SCREEN TAPS) =====================
-local function getSafeScreenTapPoint(panel)
-	local cam = workspace.CurrentCamera
-	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-	local jitterX = math.random(-CFG.AntiAFKTapJitterPx, CFG.AntiAFKTapJitterPx)
-	local jitterY = math.random(-CFG.AntiAFKTapJitterPx, CFG.AntiAFKTapJitterPx)
+local autoShootFullBagEnabled = CONFIG.AutoShootFullBagDefault
+local killAllWhenFullBagEnabled = CONFIG.KillAllWhenFullBagDefault
 
-	-- Предпочитаем верхнюю центральную зону экрана, вдали от панели внизу
-	local x = math.clamp(vp.X * 0.5 + jitterX, 60, math.max(120, vp.X - 60))
-	local y = math.clamp(vp.Y * 0.22 + jitterY, 60, math.max(120, vp.Y - 60))
+local savedHumanoidState: {
+	walkSpeed: number,
+	jumpPower: number,
+	jumpHeight: number,
+	useJumpPower: boolean,
+} = {
+	walkSpeed = 16,
+	jumpPower = 50,
+	jumpHeight = 7.2,
+	useJumpPower = true,
+}
 
-	if panel and panel.Parent then
-		local pPos = panel.AbsolutePosition
-		local pSize = panel.AbsoluteSize
-		if x >= pPos.X - 24 and x <= pPos.X + pSize.X + 24 and y >= pPos.Y - 24 and y <= pPos.Y + pSize.Y + 24 then
-			y = math.max(60, pPos.Y - 70)
-		end
-	end
+local autoFarmNoClipSaved: { [BasePart]: boolean } = {}
 
-	return Vector2.new(x, y)
+local function trackConn(conn: RBXScriptConnection): RBXScriptConnection
+	table.insert(connections, conn)
+	return conn
 end
 
-local function performAntiAFKTap(panel)
-	local pt = getSafeScreenTapPoint(panel)
-
-	-- 1. Имитация VirtualUser (базовый анти-AFK Roblox)
-	pcall(function()
-		local vu = game:GetService("VirtualUser")
-		if vu then
-			vu:CaptureController()
-			vu:ClickButton2(Vector2.zero)
-		end
-	end)
-
-	-- 2. Лёгкий микро-сдвиг камеры (без изменения позиции персонажа)
-	pcall(function()
-		local cam = workspace.CurrentCamera
-		if cam and cam.CameraType == Enum.CameraType.Custom then
-			cam.CFrame = cam.CFrame * CFrame.Angles(0, math.rad(0.03), 0)
-		end
-	end)
-
-	-- 3. Реальный тап / клик по экрану через функции экзекутора (если доступны)
-	local tappedByExecutor = false
-	if typeof(tap) == "function" then
-		tappedByExecutor = pcall(function() tap(pt.X, pt.Y) end)
-	elseif typeof(sendtap) == "function" then
-		tappedByExecutor = pcall(function() sendtap(pt.X, pt.Y) end)
-	elseif typeof(mouse1click) == "function" then
-		tappedByExecutor = pcall(function()
-			if typeof(mousemoveabs) == "function" then
-				mousemoveabs(pt.X, pt.Y)
-			end
-			mouse1click()
-		end)
-	end
-
-	-- 4. Фолбэк через VirtualInputManager (тач/мышь на Android и ПК)
-	if not tappedByExecutor and VirtualInputManager then
-		pcall(function()
-			if UserInputService.TouchEnabled then
-				VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.Begin.Value, pt.X, pt.Y)
-				task.wait(0.05)
-				VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.End.Value, pt.X, pt.Y)
-			else
-				VirtualInputManager:SendMouseButtonEvent(pt.X, pt.Y, 0, true, game, 0)
-				task.wait(0.05)
-				VirtualInputManager:SendMouseButtonEvent(pt.X, pt.Y, 0, false, game, 0)
-			end
-		end)
-	end
-end
-
-addConn(LocalPlayer.Idled:Connect(function()
-	if State.AntiAFK then
-		task.spawn(function() performAntiAFKTap(panelRef) end)
-	end
-end))
-
-task.spawn(function()
-	while true do
-		task.wait(CFG.AntiAFKInterval)
-		if State.AntiAFK then
-			performAntiAFKTap(panelRef)
-		end
+-- ==================== ProfileData & Candy Helpers ====================
+local profileData: any = nil
+pcall(function()
+	local modulesFolder = ReplicatedStorage:FindFirstChild("Modules")
+	local profileMod = modulesFolder and modulesFolder:FindFirstChild("ProfileData")
+	if profileMod and profileMod:IsA("ModuleScript") then
+		profileData = require(profileMod)
 	end
 end)
 
-local function isMurdRole(r)
-	if type(r) ~= "string" then return false end
-	local s = string.lower(r)
-	return s == "murderer" or s == "murder" or s == "killer"
+local function formatComma(num: number): string
+	local sign = if num < 0 then "-" else ""
+	local s = tostring(math.floor(math.abs(num)))
+	repeat
+		local replaced: number
+		s, replaced = string.gsub(s, "^(%d+)(%d%d%d)", "%1,%2")
+	until replaced == 0
+	return sign .. s
 end
 
-local function isDeadEntry(e)
-	return type(e) == "table" and (e.Dead == true or e.IsDead == true or e.Eliminated == true)
+local function formatTimer(sec: number): string
+	local total = math.max(0, math.floor(sec))
+	local mins = math.floor(total / 60)
+	local rem = total % 60
+	return string.format("%02d:%02d", mins, rem)
 end
 
-local function aliveChar(c)
-	if not c or not c.Parent then return false end
-	local h = c:FindFirstChildOfClass("Humanoid")
-	if not h or h.Health <= 0 then return false end
-	return (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("LowerTorso") or c:FindFirstChild("UpperTorso") or c:FindFirstChild("Torso")) ~= nil
-end
-
-local function activeRoleAlive()
-	if not aliveChar(getChar()) then return false end
-	local e = roundData[LocalPlayer.Name]
-	if type(e) ~= "table" or isDeadEntry(e) then return true end
-	if type(e.Role) == "string" then
-		local tr = string.match(string.lower(e.Role), "^%s*(.-)%s*$")
-		return tr ~= "spectator" and tr ~= "lobby"
+local function getCandyBalance(): number
+	local mats = profileData and profileData.Materials
+	local owned = mats and mats.Owned
+	if type(owned) == "table" then
+		if activeCurrencyId and type(owned[activeCurrencyId]) == "number" then
+			return owned[activeCurrencyId]
+		end
+		local bestVal: number? = nil
+		for key, val in pairs(owned) do
+			if type(key) == "string" and type(val) == "number" then
+				local lower = string.lower(key)
+				if string.find(lower, "cand", 1, true) or string.find(lower, "cookie", 1, true) or string.find(lower, "ginger", 1, true) then
+					if not bestVal or val > bestVal then
+						bestVal = val
+					end
+				end
+			end
+		end
+		if bestVal ~= nil then
+			return bestVal
+		end
 	end
-	return true
+	if profileData and type(profileData.Coins) == "number" then
+		return profileData.Coins
+	end
+	return 0
 end
 
-local function isGuiActuallyVisible(gui)
-	local current = gui
+-- ==================== Gentle Anti-AFK ====================
+local function createAdvancedAntiKick(
+	targetPlayer: Player,
+	trackConnFn: (RBXScriptConnection) -> RBXScriptConnection,
+	isAliveState: () -> boolean
+): () -> ()
+	local running = true
+
+	trackConnFn(targetPlayer.Idled:Connect(function()
+		if not running then
+			return
+		end
+		local cam = workspace.CurrentCamera
+		if cam then
+			pcall(function()
+				cam.CFrame = cam.CFrame * CFrame.Angles(0, CONFIG.AntiKickCameraJitterRad, 0)
+			end)
+		end
+	end))
+
+	trackConnFn(GuiService.ErrorMessageChanged:Connect(function(msg)
+		if running and type(msg) == "string" and msg ~= "" then
+			warn("[AntiKick] ErrorMessage:", msg)
+		end
+	end))
+
+	local thread = task.spawn(function()
+		local flip = false
+		while running and isAliveState() do
+			task.wait(CONFIG.AntiKickPulseInterval)
+			if not running or not isAliveState() then
+				break
+			end
+
+			flip = not flip
+			local angle = if flip then CONFIG.AntiKickCameraJitterRad else -CONFIG.AntiKickCameraJitterRad
+
+			local cam = workspace.CurrentCamera
+			if cam then
+				pcall(function()
+					cam.CFrame = cam.CFrame * CFrame.Angles(0, angle, 0)
+				end)
+			end
+		end
+	end)
+
+	return function()
+		running = false
+		pcall(task.cancel, thread)
+	end
+end
+
+-- ==================== Round & Role Cache ====================
+type RoleEntry = { Role: string, Dead: boolean }
+
+local roundRolesCache: { [string]: RoleEntry } = {}
+local roundActive = false
+local hasReceivedRoleData = false
+
+local function getMyRoleAndDead(): (string, boolean)
+	local entry = roundRolesCache[player.Name]
+	if entry then
+		return entry.Role, entry.Dead == true
+	end
+
+	local attrRole = player:GetAttribute("Role")
+	local attrDead = player:GetAttribute("Dead")
+	local roleStr = if type(attrRole) == "string" then attrRole else ""
+	return roleStr, attrDead == true
+end
+
+local function isAliveCharacter(char: Model?): boolean
+	if not char or not char.Parent then
+		return false
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then
+		return false
+	end
+	return (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")) ~= nil
+end
+
+local function canFarmThisRound(): (boolean, string)
+	local myRole, isDead = getMyRoleAndDead()
+
+	if isDead or not isAliveCharacter(player.Character) then
+		return false, "Status: You are DEAD — waiting"
+	end
+
+	if myRole == "" then
+		return false, "Status: No role assigned — waiting"
+	end
+
+	if CONFIG.StrictRoundCheck then
+		if hasReceivedRoleData and not roundActive then
+			return false, "Status: Round not active — waiting"
+		end
+
+		if next(roundRolesCache) ~= nil then
+			local hasAliveRole = false
+			for _, entry in pairs(roundRolesCache) do
+				if type(entry) == "table" and type(entry.Role) == "string" and entry.Role ~= "" and not entry.Dead then
+					hasAliveRole = true
+					break
+				end
+			end
+			if not hasAliveRole then
+				return false, "Status: Round ended — waiting"
+			end
+		end
+	end
+
+	return true, ("Status: Farming (%s)..."):format(myRole)
+end
+
+local function isGuiActuallyVisible(gui: GuiObject): boolean
+	local current: Instance? = gui
 	while current and current:IsA("GuiObject") do
-		if not current.Visible then return false end
+		if not current.Visible then
+			return false
+		end
 		current = current.Parent
 	end
 	if gui:IsA("ImageLabel") or gui:IsA("ImageButton") then
-		if gui.ImageTransparency >= 0.99 then return false end
+		if gui.ImageTransparency >= 0.99 then
+			return false
+		end
 	end
 	return true
 end
 
-local function isBagFull()
-	local pg = LocalPlayer:FindFirstChild("PlayerGui")
-	local mainGui = pg and pg:FindFirstChild("MainGUI")
+local function isBagFull(): boolean
+	local mainGui = playerGui:FindFirstChild("MainGUI")
 	local gameFrame = mainGui and mainGui:FindFirstChild("Game")
 	local coinBags = gameFrame and gameFrame:FindFirstChild("CoinBags")
-	if not coinBags and mainGui then
-		coinBags = mainGui:FindFirstChild("CoinBags", true)
-	end
 	local container = coinBags and coinBags:FindFirstChild("Container")
 	if container then
 		for _, bagFrame in ipairs(container:GetChildren()) do
@@ -267,274 +309,68 @@ local function isBagFull()
 			end
 		end
 	end
-	if coinBags then
-		local deepIcon = coinBags:FindFirstChild("FullBagIcon", true)
-		if deepIcon and deepIcon:IsA("GuiObject") and isGuiActuallyVisible(deepIcon) then
-			return true
-		end
-	end
 	if bagMaxCoins > 0 and bagCurrentCoins >= bagMaxCoins then
 		return true
 	end
 	return bagFullByRemote
 end
 
-local function upsertEntry(keyOrPlr, data)
-	if type(data) ~= "table" then return end
-	local plr, keyName = nil, nil
-	if typeof(keyOrPlr) == "Instance" and keyOrPlr:IsA("Player") then
-		plr = keyOrPlr; keyName = keyOrPlr.Name
-	elseif type(keyOrPlr) == "number" then
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p.UserId == keyOrPlr then plr = p; keyName = p.Name; break end
-		end
-	elseif type(keyOrPlr) == "string" then
-		keyName = keyOrPlr; plr = Players:FindFirstChild(keyOrPlr)
-	end
-	if not plr and type(data.UserId) == "number" then
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p.UserId == data.UserId then plr = p; break end
-		end
-	end
-	if not plr and type(data.PlayerName) == "string" then
-		plr = Players:FindFirstChild(data.PlayerName)
-	end
-	if plr then keyName = plr.Name end
-	if not keyName or keyName == "" then return end
+-- ==================== Forward Declarations for Full Bag Actions ====================
+local restoreAutoFarmNoClip: () -> ()
+local setManualControlsLocked: (locked: boolean) -> ()
+local setStatusText: (text: string) -> ()
+local getFeetOffset: (character: Model, root: BasePart) -> number
+local applyAutoFarmNoClip: (char: Model, root: BasePart) -> ()
+local findFountainIceAnchor: (origin: Vector3) -> CFrame?
 
-	local ex = roundData[keyName] or {}
-	for k, v in pairs(data) do ex[k] = v end
-	if plr then
-		ex.Player = plr
-		ex.PlayerName = ex.PlayerName or plr.Name
-		ex.UserId = ex.UserId or plr.UserId
-	end
-	roundData[keyName] = ex
+-- ==================== Knife / Kill All (Full Bag) ====================
+local lastKnifeEquipT = 0
+local lastKnifeAttackT = 0
+
+local function isKnifeItem(item: Instance?): boolean
+	return item ~= nil and item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true)
 end
 
-local function parsePayload(p)
-	if type(p) ~= "table" then return end
-	if p.Role ~= nil or p.role ~= nil or p.Dead ~= nil or p.PlayerName ~= nil or p.UserId ~= nil then
-		local m = table.clone(p)
-		if m.Role == nil then m.Role = m.role end
-		upsertEntry(m.PlayerName or m.Name or m.UserId, m)
-		return
-	end
-	for k, v in pairs(p) do
-		if type(v) == "table" then
-			local m = table.clone(v)
-			if m.Role == nil then m.Role = m.role end
-			upsertEntry(k, m)
-		end
-	end
-end
-
-task.spawn(function()
-	local rf = ReplicatedStorage:WaitForChild("Remotes", 15)
-	local gf = rf and rf:WaitForChild("Gameplay", 15)
-	if not gf then return end
-
-	local ev = gf:FindFirstChild("PlayerDataChanged")
-	if ev and ev:IsA("RemoteEvent") then
-		ev.OnClientEvent:Connect(function(...)
-			local args = { ... }
-			if #args == 1 and type(args[1]) == "table" then
-				parsePayload(args[1])
-			elseif #args >= 2 and type(args[2]) == "table" then
-				local m = table.clone(args[2])
-				if m.Role == nil then m.Role = m.role end
-				upsertEntry(args[1], m)
-			else
-				for _, it in ipairs(args) do
-					if type(it) == "table" then parsePayload(it) end
-				end
-			end
-		end)
-	end
-
-	local coinsStarted = gf:FindFirstChild("CoinsStarted")
-	if coinsStarted and coinsStarted:IsA("RemoteEvent") then
-		coinsStarted.OnClientEvent:Connect(function(bagMap)
-			bagFullByRemote = false
-			bagCurrentCoins = 0
-			bagMaxCoins = 0
-			if type(bagMap) == "table" then
-				for _, info in pairs(bagMap) do
-					if type(info) == "table" and type(info.MaxCoins) == "number" then
-						bagMaxCoins = info.MaxCoins
-						break
-					end
-				end
-			end
-		end)
-	end
-
-	local coinCollected = gf:FindFirstChild("CoinCollected")
-	if coinCollected and coinCollected:IsA("RemoteEvent") then
-		coinCollected.OnClientEvent:Connect(function(_, currentCoins, maxCoins)
-			if type(currentCoins) == "number" then bagCurrentCoins = currentCoins end
-			if type(maxCoins) == "number" then
-				bagMaxCoins = maxCoins
-				if maxCoins > 0 and bagCurrentCoins >= maxCoins then
-					bagFullByRemote = true
-				end
-			end
-		end)
-	end
-
-	local loadingMap = gf:FindFirstChild("LoadingMap")
-	if loadingMap and loadingMap:IsA("RemoteEvent") then
-		loadingMap.OnClientEvent:Connect(function()
-			bagFullByRemote = false
-			bagCurrentCoins = 0
-			bagMaxCoins = 0
-			table.clear(roundData)
-			cachedMurd = nil
-		end)
-	end
-end)
-
--- ===================== AUTO GRAB GUN =====================
-local function hasGun()
-	local c, bp = getChar(), LocalPlayer:FindFirstChild("Backpack")
-	return (c and c:FindFirstChild("Gun") ~= nil) or (bp and bp:FindFirstChild("Gun") ~= nil)
-end
-
-local function isMapDrop(obj)
-	if not obj or not obj.Parent or not obj:IsA("BasePart") or obj.Name ~= "GunDrop" then return false end
-	local top = obj
-	while top.Parent and top.Parent ~= workspace do top = top.Parent end
-	if top.Parent ~= workspace or (not top:IsA("Model") and not top:IsA("Folder")) then return false end
-	local low = string.lower(top.Name)
-	if low == "camera" or low == "terrain" or low == "weapondisplays" or low == "debris" then return false end
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr.Character and (top == plr.Character or top:IsDescendantOf(plr.Character)) then return false end
-	end
-	return true
-end
-
-local function findDrop()
-	for _, ch in ipairs(workspace:GetChildren()) do
-		if ch:IsA("Model") or ch:IsA("Folder") then
-			local d = ch:FindFirstChild("GunDrop")
-			if d and isMapDrop(d) then return d end
-			for _, desc in ipairs(ch:GetDescendants()) do
-				if isMapDrop(desc) then return desc end
-			end
-		end
-	end
-	return nil
-end
-
-local function grabDrop(drop)
-	if grabbing or killAllLoopActive or not drop or not drop.Parent or not activeRoleAlive() or hasGun() then return end
-	local root = getRoot()
-	if not root then return end
-	local att = dropAttempts[drop] or 0
-	if att >= CFG.GrabMaxAttempts or (os.clock() - lastGrabT) < CFG.GrabCooldown then return end
-	grabbing = true; lastGrabT = os.clock(); dropAttempts[drop] = att + 1
-
-	local savedCF, savedLV, savedAV = root.CFrame, root.AssemblyLinearVelocity, root.AssemblyAngularVelocity
-	pcall(function()
-		root.AssemblyLinearVelocity = Vector3.zero
-		root.AssemblyAngularVelocity = Vector3.zero
-	end)
-	root.CFrame = drop.CFrame * CFrame.new(0, 0.5, 0)
-
-	local el = 0
-	while el < CFG.GrabReturnDelay do
-		if hasGun() or not activeRoleAlive() or not drop.Parent then break end
-		el += RunService.RenderStepped:Wait()
-	end
-
-	local r2 = getRoot()
-	if r2 then
-		r2.CFrame = savedCF
-		pcall(function()
-			r2.AssemblyLinearVelocity = savedLV
-			r2.AssemblyAngularVelocity = savedAV
-		end)
-	end
-	grabbing = false
-end
-
-addConn(workspace.DescendantAdded:Connect(function(d)
-	if State.AutoGrab and isMapDrop(d) then
-		task.defer(function() grabDrop(d) end)
-	end
-end))
-
-task.spawn(function()
-	while true do
-		task.wait(CFG.GrabScanInterval)
-		if State.AutoGrab and not grabbing and not killAllLoopActive and not hasGun() and activeRoleAlive() then
-			local d = findDrop()
-			if d then grabDrop(d) end
-		end
-	end
-end)
-
--- ===================== KNIFE / KILL ALL (WHEN FULL BAG) =====================
-local function isKnifeItem(item)
-	return item and item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true)
-end
-
-local function isKnifeUsable(knifeTool)
+local function isKnifeUsable(knifeTool: Tool?): boolean
 	if not knifeTool or not knifeTool:IsA("Tool") or not knifeTool.Parent then
 		return false
 	end
-	if knifeTool:GetAttribute("Disabled") == true then
-		return false
-	end
-	return true
+	return knifeTool:GetAttribute("Disabled") ~= true
 end
 
-local function findUsableKnifeTool()
-	local backpack = LocalPlayer:FindFirstChild("Backpack")
+local function findUsableKnifeTool(): (Tool?, boolean)
+	local backpack = player:FindFirstChild("Backpack")
 	if backpack then
 		for _, item in ipairs(backpack:GetChildren()) do
-			if isKnifeItem(item) and isKnifeUsable(item) then
-				return item, false
+			if isKnifeItem(item) and isKnifeUsable(item :: Tool) then
+				return item :: Tool, false
 			end
 		end
 	end
-	local char = getChar()
+	local char = player.Character
 	if char then
 		for _, item in ipairs(char:GetChildren()) do
-			if isKnifeItem(item) and isKnifeUsable(item) then
-				return item, true
+			if isKnifeItem(item) and isKnifeUsable(item :: Tool) then
+				return item :: Tool, true
 			end
 		end
 	end
 	return nil, false
 end
 
-local function hasKnifeInBackpackOrChar()
-	local knifeTool = findUsableKnifeTool()
-	return knifeTool ~= nil
+local function hasKnifeInBackpackOrChar(): boolean
+	local knife = findUsableKnifeTool()
+	return knife ~= nil
 end
 
-local function getKnifeCooldown(knifeTool)
-	local defaultCooldown = CFG.KillAllDefaultCooldown
+local function getKnifeCooldown(knifeTool: Tool?): number
+	local defaultCooldown = CONFIG.KillAllDefaultCooldown
 	if knifeTool then
 		for _, attrName in ipairs({ "Cooldown", "AttackCooldown", "KnifeCooldown", "StabCooldown", "SwingCooldown" }) do
 			local attrVal = knifeTool:GetAttribute(attrName)
 			if type(attrVal) == "number" and attrVal > 0 and attrVal <= 5 then
 				defaultCooldown = attrVal
 				break
-			end
-		end
-		if defaultCooldown == CFG.KillAllDefaultCooldown then
-			for _, obj in ipairs(knifeTool:GetDescendants()) do
-				if obj:IsA("NumberValue") or obj:IsA("IntValue") then
-					local lowerName = string.lower(obj.Name)
-					if string.find(lowerName, "cooldown") or string.find(lowerName, "delay") then
-						if obj.Value > 0 and obj.Value <= 5 then
-							defaultCooldown = obj.Value
-							break
-						end
-					end
-				end
 			end
 		end
 		if knifeTool:GetAttribute("EquippedPerk") == "Sleight" then
@@ -544,53 +380,24 @@ local function getKnifeCooldown(knifeTool)
 	return math.clamp(defaultCooldown, 0.08, 3)
 end
 
-local function triggerKnifeStab(knifeTool, targetPart)
-	if not knifeTool or not targetPart or not isKnifeUsable(knifeTool) then return end
-	pcall(function() knifeTool:Activate() end)
-
-	local eventsFolder = knifeTool:FindFirstChild("Events")
-	local stabEvent = (eventsFolder and eventsFolder:FindFirstChild("KnifeStabbed"))
-		or knifeTool:FindFirstChild("KnifeStabbed", true)
-	if stabEvent and stabEvent:IsA("RemoteEvent") then
-		pcall(function() stabEvent:FireServer() end)
-	end
-
-	local handleTouchedEvent = (eventsFolder and eventsFolder:FindFirstChild("HandleTouched"))
-		or knifeTool:FindFirstChild("HandleTouched", true)
-	if handleTouchedEvent and handleTouchedEvent:IsA("RemoteEvent") then
-		pcall(function() handleTouchedEvent:FireServer(targetPart) end)
-	end
-
-	local handle = knifeTool:FindFirstChild("Handle")
-	if handle and handle:IsA("BasePart") and typeof(firetouchinterest) == "function" then
-		pcall(function()
-			firetouchinterest(handle, targetPart, 0)
-			firetouchinterest(handle, targetPart, 1)
-		end)
-	end
-end
-
 local function collectAliveKillTargets()
-	local targets = {}
+	local targets: { { Player: Player, Humanoid: Humanoid, HRP: BasePart?, Part: BasePart } } = {}
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= LocalPlayer and p.Parent and p.Character then
-			local entry = roundData[p.Name]
-			local isDeadInRound = entry and isDeadEntry(entry)
-			local invalidRoleInActiveRound = next(roundData) ~= nil and (not entry or not entry.Role or entry.Role == "")
-
-			if not isDeadInRound and not invalidRoleInActiveRound then
+		if p ~= player and p.Parent and p.Character then
+			local entry = roundRolesCache[p.Name]
+			local isDeadInRound = entry ~= nil and entry.Dead == true
+			if not isDeadInRound then
 				local hum = p.Character:FindFirstChildOfClass("Humanoid")
 				local hrp = p.Character:FindFirstChild("HumanoidRootPart")
-				local part = hrp
-					or p.Character:FindFirstChild("UpperTorso")
-					or p.Character:FindFirstChild("Torso")
-					or p.Character:FindFirstChild("Head")
-
+				local part = (if hrp and hrp:IsA("BasePart") then hrp else nil)
+					or (p.Character:FindFirstChild("UpperTorso") :: BasePart?)
+					or (p.Character:FindFirstChild("Torso") :: BasePart?)
+					or (p.Character:FindFirstChild("Head") :: BasePart?)
 				if hum and hum.Health > 0 and part and part:IsA("BasePart") then
 					table.insert(targets, {
 						Player = p,
 						Humanoid = hum,
-						HRP = hrp,
+						HRP = if hrp and hrp:IsA("BasePart") then hrp else nil,
 						Part = part,
 					})
 				end
@@ -600,891 +407,1280 @@ local function collectAliveKillTargets()
 	return targets
 end
 
-local function isKillTargetStillAlive(entry)
-	if not entry or not entry.Player or not entry.Player.Parent or not entry.Player.Character then
-		return false
+local function triggerKnifeStab(knifeTool: Tool, targetPart: BasePart)
+	if not isKnifeUsable(knifeTool) then
+		return
 	end
-	local roleEntry = roundData[entry.Player.Name]
-	if roleEntry and isDeadEntry(roleEntry) then
-		return false
+	pcall(function()
+		knifeTool:Activate()
+	end)
+	local eventsFolder = knifeTool:FindFirstChild("Events")
+	local stabEvent = (eventsFolder and eventsFolder:FindFirstChild("KnifeStabbed"))
+		or knifeTool:FindFirstChild("KnifeStabbed", true)
+	if stabEvent and stabEvent:IsA("RemoteEvent") then
+		pcall(function()
+			stabEvent:FireServer()
+		end)
 	end
-	if not entry.Humanoid or entry.Humanoid.Health <= 0 then
-		return false
+	local handle = knifeTool:FindFirstChild("Handle")
+	if handle and handle:IsA("BasePart") and typeof(firetouchinterest) == "function" then
+		pcall(function()
+			(firetouchinterest :: any)(handle, targetPart, 0)
+			(firetouchinterest :: any)(handle, targetPart, 1)
+		end)
 	end
-	if not entry.Part or not entry.Part.Parent then
-		return false
-	end
-	return true
 end
 
-local function executeKillAllCycle(char, hrp, hum, anchorCFrame)
-	if not char or not hrp or not hrp.Parent or not hum or not anchorCFrame then
-		return false, false
+local function runKillAllWhenFullBag(anchorCf: CFrame?)
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and root and root:IsA("BasePart") and hum and hum.Health > 0) then
+		return
 	end
 
 	local knifeTool, equipped = findUsableKnifeTool()
 	if not knifeTool then
-		return false, false
+		return
 	end
 
-	local targets = collectAliveKillTargets()
-	if #targets == 0 then
-		pcall(function()
-			hrp.CFrame = anchorCFrame
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-		end)
-		return false, true
-	end
-
-	pcall(function()
-		hum.AutoRotate = false
-		hum.PlatformStand = false
-		hum.Sit = false
-	end)
-
-	if not equipped then
-		if (os.clock() - lastKnifeEquipT) >= CFG.KillAllEquipInterval then
-			lastKnifeEquipT = os.clock()
-			pcall(function() hum:EquipTool(knifeTool) end)
-		end
-		return true, false
-	end
-
-	local knifeCooldown = getKnifeCooldown(knifeTool)
-	if (os.clock() - lastKnifeAttackT) < knifeCooldown then
-		return true, false
-	end
-
-	local strikePoint = anchorCFrame.Position + (anchorCFrame.LookVector * 1.8)
-	pcall(function()
-		hrp.CFrame = CFrame.lookAt(anchorCFrame.Position, strikePoint)
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		hrp.AssemblyAngularVelocity = Vector3.zero
-	end)
-
-	local handle = knifeTool:FindFirstChild("Handle")
-	if handle and handle:IsA("BasePart") and not handle.Anchored then
-		pcall(function()
-			handle.CFrame = CFrame.lookAt(strikePoint, strikePoint + anchorCFrame.LookVector)
-		end)
-	end
-
-	local didAttack = false
-	for _, entry in ipairs(targets) do
-		if isKillTargetStillAlive(entry) and isKnifeUsable(knifeTool) then
-			local targetRoot = entry.HRP or entry.Part
-			pcall(function()
-				if targetRoot and targetRoot:IsA("BasePart") and not targetRoot.Anchored then
-					targetRoot.CFrame = CFrame.new(strikePoint)
-					targetRoot.AssemblyLinearVelocity = Vector3.zero
-					targetRoot.AssemblyAngularVelocity = Vector3.zero
-				end
-			end)
-			triggerKnifeStab(knifeTool, entry.Part)
-			didAttack = true
-		end
-	end
-
-	if didAttack then
-		lastKnifeAttackT = os.clock()
-	end
-
-	if #collectAliveKillTargets() == 0 then
-		pcall(function()
-			hrp.CFrame = anchorCFrame
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-		end)
-		return false, true
-	end
-
-	return true, false
-end
-
-local function runKillAllWhenFullBagLoop()
-	if killAllLoopActive then return end
-	killAllLoopActive = true
-
-	local originCf = nil
-	local root0 = getRoot()
-	if root0 then originCf = root0.CFrame end
-
-	while State.KillAllWhenFullBag and isBagFull() and activeRoleAlive() and hasKnifeInBackpackOrChar() do
-		local char = getChar()
-		local hrp = getRoot()
-		local hum = getHum()
-		if not char or not hrp or not hum or hum.Health <= 0 then break end
-
-		local keepGoing, finishedAll = executeKillAllCycle(char, hrp, hum, originCf or hrp.CFrame)
-		if finishedAll or not keepGoing then
+	local origin = anchorCf or root.CFrame
+	local guard = 0
+	while killAllWhenFullBagEnabled and isBagFull() and isAliveCharacter(char) and guard < 120 do
+		guard += 1
+		knifeTool, equipped = findUsableKnifeTool()
+		if not knifeTool then
 			break
 		end
-		task.wait(CFG.KillAllScanInterval)
-	end
 
-	if CFG.SafeTpReturnAfterKill and originCf and activeRoleAlive() then
-		local char = getChar()
-		local root = getRoot()
-		if char and root then
+		local targets = collectAliveKillTargets()
+		if #targets == 0 then
+			break
+		end
+
+		if not equipped and (os.clock() - lastKnifeEquipT) >= CONFIG.KillAllEquipInterval then
+			lastKnifeEquipT = os.clock()
 			pcall(function()
-				root.AssemblyLinearVelocity = Vector3.zero
-				root.AssemblyAngularVelocity = Vector3.zero
-				char:PivotTo(originCf)
+				hum:EquipTool(knifeTool)
 			end)
 		end
-	end
 
-	killAllLoopActive = false
+		local cd = getKnifeCooldown(knifeTool)
+		if (os.clock() - lastKnifeAttackT) >= cd then
+			local strikePoint = origin.Position + (origin.LookVector * 1.8)
+			pcall(function()
+				root.CFrame = CFrame.lookAt(origin.Position, strikePoint)
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+			end)
+			for _, entry in ipairs(targets) do
+				local targetRoot = entry.HRP or entry.Part
+				pcall(function()
+					if targetRoot and not targetRoot.Anchored then
+						targetRoot.CFrame = CFrame.new(strikePoint)
+						targetRoot.AssemblyLinearVelocity = Vector3.zero
+						targetRoot.AssemblyAngularVelocity = Vector3.zero
+					end
+				end)
+				triggerKnifeStab(knifeTool, entry.Part)
+			end
+			lastKnifeAttackT = os.clock()
+		end
+
+		task.wait(0.12)
+	end
 end
 
-task.spawn(function()
-	while true do
-		task.wait(CFG.KillAllScanInterval)
-		if State.KillAllWhenFullBag
-			and not killAllLoopActive
-			and activeRoleAlive()
-			and isBagFull()
-			and hasKnifeInBackpackOrChar()
-		then
-			task.spawn(runKillAllWhenFullBagLoop)
-		end
-	end
-end)
+-- ==================== Auto Shoot Murderer (Full Bag) ====================
+local lastShotT = 0
 
--- ===================== SHOOT MURDERER =====================
-local function getMurdererPlayerAndChar()
-	local now = os.clock()
-	if cachedMurd and (now - cachedMurdT) < 0.08 then
-		local plr = Players:GetPlayerFromCharacter(cachedMurd)
-		if aliveChar(cachedMurd) then
-			return plr, cachedMurd
-		end
+local function isMurdererRoleStr(r: string?): boolean
+	if type(r) ~= "string" then
+		return false
 	end
-	for name, e in pairs(roundData) do
-		if isMurdRole(e.Role) and not isDeadEntry(e) then
-			local plr = e.Player
-			if not plr and type(e.UserId) == "number" then
-				for _, p in ipairs(Players:GetPlayers()) do
-					if p.UserId == e.UserId then plr = p; break end
-				end
-			end
-			if not plr then plr = Players:FindFirstChild(e.PlayerName or name) end
-			if plr and plr ~= LocalPlayer and aliveChar(plr.Character) then
-				cachedMurd = plr.Character; cachedMurdT = now
-				return plr, plr.Character
+	local s = string.lower(r)
+	return s == "murderer" or s == "murder" or s == "killer"
+end
+
+local function findMurdererCharacter(): Model?
+	for name, entry in pairs(roundRolesCache) do
+		if isMurdererRoleStr(entry.Role) and not entry.Dead then
+			local plr = Players:FindFirstChild(name)
+			if plr and plr:IsA("Player") and plr ~= player and isAliveCharacter(plr.Character) then
+				return plr.Character
 			end
 		end
 	end
 	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= LocalPlayer and aliveChar(plr.Character) then
+		if plr ~= player and isAliveCharacter(plr.Character) then
 			local bp = plr:FindFirstChild("Backpack")
-			if plr.Character:FindFirstChild("Knife") or (bp and bp:FindFirstChild("Knife")) then
-				cachedMurd = plr.Character; cachedMurdT = now
-				return plr, plr.Character
+			if (plr.Character and plr.Character:FindFirstChild("Knife")) or (bp and bp:FindFirstChild("Knife")) then
+				return plr.Character
 			end
 		end
 	end
-	cachedMurd = nil
-	return nil, nil
+	return nil
 end
 
-local function getMurderer()
-	local _, mc = getMurdererPlayerAndChar()
-	return mc
-end
-
-local function isMurdererMarkedDead()
-	local murdPlr, murdChar = getMurdererPlayerAndChar()
-	if murdPlr then
-		local entry = roundData[murdPlr.Name]
-		if entry and isDeadEntry(entry) then
-			return true
-		end
-		if murdPlr:GetAttribute("Dead") == true then
-			return true
+local function findGunTool(): (Tool?, boolean)
+	local char = player.Character
+	if char then
+		local g = char:FindFirstChild("Gun")
+		if g and g:IsA("Tool") then
+			return g, true
 		end
 	end
-	if murdChar then
-		if murdChar:GetAttribute("Dead") == true then
-			return true
+	local bp = player:FindFirstChild("Backpack")
+	if bp then
+		local g = bp:FindFirstChild("Gun")
+		if g and g:IsA("Tool") then
+			return g, false
 		end
-		local hum = murdChar:FindFirstChildOfClass("Humanoid")
-		if not hum or hum.Health <= 0 then
-			return true
-		end
+	end
+	return nil, false
+end
+
+local function isMapPartForShot(hp: BasePart, murdChar: Model): boolean
+	if not hp.CanCollide or hp.Transparency >= 0.95 then
 		return false
 	end
-	for name, e in pairs(roundData) do
-		if isMurdRole(e.Role) then
-			if isDeadEntry(e) then
-				return true
-			end
-			local plr = e.Player or Players:FindFirstChild(e.PlayerName or name)
-			if plr and plr.Character then
-				local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-				if not hum or hum.Health <= 0 then
-					return true
-				end
+	local myChar = player.Character
+	if (myChar and hp:IsDescendantOf(myChar)) or hp:IsDescendantOf(murdChar) then
+		return false
+	end
+	local model = hp:FindFirstAncestorOfClass("Model")
+	return not (model and Players:GetPlayerFromCharacter(model))
+end
+
+local function isHandleClearAtCFrame(gun: Tool, cf: CFrame, murdChar: Model): boolean
+	local myChar = player.Character
+	local root = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	if not (myChar and root and root:IsA("BasePart")) then
+		return false
+	end
+	local handle = gun:FindFirstChild("Handle")
+	local handleOffset = if handle and handle:IsA("BasePart")
+		then root.CFrame:ToObjectSpace(handle.CFrame)
+		else CFrame.new(1.2, -0.3, -1.6)
+	local worldHandlePos = (cf * handleOffset).Position
+
+	local op = OverlapParams.new()
+	op.FilterType = Enum.RaycastFilterType.Exclude
+	op.FilterDescendantsInstances = { myChar, murdChar }
+
+	for _, hp in ipairs(workspace:GetPartBoundsInRadius(worldHandlePos, CONFIG.HandleClearRadius, op)) do
+		if hp:IsA("BasePart") and isMapPartForShot(hp, murdChar) then
+			return false
+		end
+	end
+
+	local mRoot = murdChar:FindFirstChild("HumanoidRootPart") or murdChar:FindFirstChild("Torso")
+	if mRoot and mRoot:IsA("BasePart") then
+		local toMurd = mRoot.Position - worldHandlePos
+		if toMurd.Magnitude > 0.5 and toMurd.Magnitude <= CONFIG.MaxShotDistance then
+			local rp = RaycastParams.new()
+			rp.FilterType = Enum.RaycastFilterType.Exclude
+			rp.FilterDescendantsInstances = { myChar, murdChar }
+			local res = workspace:Raycast(worldHandlePos, toMurd, rp)
+			if res and res.Instance and res.Instance:IsA("BasePart") and isMapPartForShot(res.Instance, murdChar) then
+				return false
 			end
 		end
 	end
 	return true
 end
 
-local function clampInside(part, pos, margin)
-	if not part or not part:IsA("BasePart") or not part.Parent then return pos end
-	local f = math.clamp(margin or 0.36, 0.05, 0.45)
-	local lp = part.CFrame:PointToObjectSpace(pos)
-	return part.CFrame:PointToWorldSpace(Vector3.new(
-		math.clamp(lp.X, -math.max(0.03, part.Size.X * f), math.max(0.03, part.Size.X * f)),
-		math.clamp(lp.Y, -math.max(0.03, part.Size.Y * f), math.max(0.03, part.Size.Y * f)),
-		math.clamp(lp.Z, -math.max(0.03, part.Size.Z * f), math.max(0.03, part.Size.Z * f))
-	))
-end
-
-local function getBodyParts(c)
-	if not aliveChar(c) then return {} end
-	local now = os.clock()
-	if cachedPartsChar == c and (now - cachedPartsT) < 0.25 and #cachedParts > 0 then
-		local okList = {}
-		for _, p in ipairs(cachedParts) do
-			if p and p.Parent then table.insert(okList, p) end
-		end
-		if #okList > 0 then return okList end
+local function tryTeleportClearShot(gun: Tool, murdChar: Model)
+	local myChar = player.Character
+	local root = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	if not (myChar and root and root:IsA("BasePart")) then
+		return
 	end
-	local prio = {
-		LowerTorso = 1, UpperTorso = 2, Torso = 2, Head = 3,
-		HumanoidRootPart = 4, LeftUpperArm = 5, RightUpperArm = 5,
-		LeftUpperLeg = 6, RightUpperLeg = 6,
-	}
-	local list = {}
-	for n, _ in pairs(prio) do
-		local o = c:FindFirstChild(n)
-		if o and o:IsA("BasePart") and o.Size.Magnitude > 0.01 then table.insert(list, o) end
+	if isHandleClearAtCFrame(gun, root.CFrame, murdChar) then
+		return
 	end
-	table.sort(list, function(a, b) return (prio[a.Name] or 10) < (prio[b.Name] or 10) end)
-	cachedPartsChar = c; cachedPartsT = now; cachedParts = list
-	return list
-end
-
-local function isMapPart(hp, mc)
-	if not hp or not hp:IsA("BasePart") or not hp.CanCollide or hp.Transparency >= 0.95 then return false end
-	if (mc and hp:IsDescendantOf(mc)) or (getChar() and hp:IsDescendantOf(getChar())) then return false end
-	local m = hp:FindFirstAncestorOfClass("Model")
-	return not (m and Players:GetPlayerFromCharacter(m))
-end
-
-local function getGunHandle(gun)
-	if not gun or not gun:IsA("Tool") then return nil end
-	local h = gun:FindFirstChild("Handle")
-	if h and h:IsA("BasePart") then return h end
-	for _, desc in ipairs(gun:GetDescendants()) do
-		if desc:IsA("BasePart") then return desc end
+	local mRoot = murdChar:FindFirstChild("HumanoidRootPart") or murdChar:FindFirstChild("Torso")
+	if not (mRoot and mRoot:IsA("BasePart")) then
+		return
 	end
-	return nil
-end
-
-local function isHandleClearAtCFrame(gun, cf, mc)
-	local char = getChar()
-	local root = getRoot()
-	if not char or not root then return false end
-
-	local excl = { char }
-	if mc then table.insert(excl, mc) end
-
-	local handle = getGunHandle(gun)
-	local handleOffset = (handle and root.CFrame:ToObjectSpace(handle.CFrame)) or CFrame.new(1.2, -0.3, -1.6)
-	local worldHandleCf = cf * handleOffset
-	local handleRadius = CFG.HandleClearRadius
-	if handle then
-		local maxExt = math.max(handle.Size.X, handle.Size.Y, handle.Size.Z) * 0.55
-		handleRadius = math.max(handleRadius, maxExt + 0.35)
-	end
-
-	local op = OverlapParams.new()
-	op.FilterType = Enum.RaycastFilterType.Exclude
-	op.FilterDescendantsInstances = excl
-
-	for _, hp in ipairs(workspace:GetPartBoundsInRadius(worldHandleCf.Position, handleRadius, op)) do
-		if isMapPart(hp, mc) then
-			return false
-		end
-	end
-
-	for _, hp in ipairs(workspace:GetPartBoundsInRadius(cf.Position, 1.05, op)) do
-		if isMapPart(hp, mc) then
-			return false
-		end
-	end
-
-	local rp = RaycastParams.new()
-	rp.FilterType = Enum.RaycastFilterType.Exclude
-	rp.FilterDescendantsInstances = excl
-	local rayVec = worldHandleCf.Position - cf.Position
-	if rayVec.Magnitude > 0.05 then
-		local res = workspace:Raycast(cf.Position, rayVec, rp)
-		if res and res.Instance and isMapPart(res.Instance, mc) then
-			return false
-		end
-	end
-
-	if mc then
-		local mRoot = mc:FindFirstChild("HumanoidRootPart") or mc:FindFirstChild("LowerTorso") or mc:FindFirstChild("Torso")
-		if mRoot and mRoot:IsA("BasePart") then
-			local toMurd = mRoot.Position - worldHandleCf.Position
-			if toMurd.Magnitude > 0.5 and toMurd.Magnitude <= CFG.MaxShotDistance then
-				local los = workspace:Raycast(worldHandleCf.Position, toMurd, rp)
-				if los and los.Instance and isMapPart(los.Instance, mc) then
-					return false
-				end
-			end
-		end
-	end
-
-	return true
-end
-
-local function pointBlocked(pos, mc, excl)
-	if not pos then return true end
-	local op = OverlapParams.new()
-	op.FilterType = Enum.RaycastFilterType.Exclude
-	op.FilterDescendantsInstances = excl
-	for _, hp in ipairs(workspace:GetPartBoundsInRadius(pos, 0.14, op)) do
-		if isMapPart(hp, mc) then return true end
-	end
-	return false
-end
-
-local function pathClear(orig, tgt, mc, excl)
-	if not orig or not tgt or pointBlocked(tgt, mc, excl) then return false end
-	local d = tgt - orig
-	if d.Magnitude < 0.05 then return true end
-	if d.Magnitude > CFG.MaxShotDistance then return false end
-	local rp = RaycastParams.new()
-	rp.FilterType = Enum.RaycastFilterType.Exclude
-	rp.FilterDescendantsInstances = excl
-	local res = workspace:Raycast(orig, d, rp)
-	return not (res and res.Instance and isMapPart(res.Instance, mc))
-end
-
-local function computeJumpVy(hum, measuredVy)
-	local g = math.max(0, workspace.Gravity) * CFG.GravityInfluence
-	local theoreticalVy = 0
-	if hum and g > 0 then
-		if hum.UseJumpPower then
-			if hum.JumpPower > 0 then theoreticalVy = hum.JumpPower end
-		else
-			if hum.JumpHeight > 0 then theoreticalVy = math.sqrt(2 * g * hum.JumpHeight) end
-		end
-	end
-	if measuredVy > theoreticalVy then return measuredVy end
-	if theoreticalVy > 0 and measuredVy > 1 then
-		return theoreticalVy * (1 - CFG.JumpImpulseBlend) + measuredVy * CFG.JumpImpulseBlend
-	end
-	return math.max(theoreticalVy, measuredVy)
-end
-
-local function getFloorY(pos, mc, excl)
-	local rp = RaycastParams.new()
-	rp.FilterType = Enum.RaycastFilterType.Exclude
-	rp.FilterDescendantsInstances = excl
-	local res = workspace:Raycast(pos, Vector3.new(0, -CFG.FloorRayDepth, 0), rp)
-	if res and res.Instance and isMapPart(res.Instance, mc) then
-		return res.Position.Y
-	end
-	return nil
-end
-
-local function predictPartPos(part, mc, hum, st, orig, excl)
-	local h = velHist[part]
-	local rawVel = part.AssemblyLinearVelocity
-	local vel = rawVel
-	if h and h.vel then
-		vel = (h.vel.Magnitude > rawVel.Magnitude) and rawVel:Lerp(h.vel, 0.72) or rawVel:Lerp(h.vel, 0.35)
-	end
-
-	local accel = (st and st.accel) or Vector3.zero
-	local speed = math.max(50, CFG.BulletSpeed)
-	local rel = part.Position - orig
-	local t = math.clamp(rel.Magnitude / speed, CFG.MinLeadTime, CFG.MaxLeadTime)
-
-	local dx = math.clamp(vel.X * t + 0.5 * accel.X * CFG.HorizontalAccelBlend * t * t, -CFG.MaxHorizontalOffset, CFG.MaxHorizontalOffset)
-	local dz = math.clamp(vel.Z * t + 0.5 * accel.Z * CFG.HorizontalAccelBlend * t * t, -CFG.MaxHorizontalOffset, CFG.MaxHorizontalOffset)
-
-	local g = math.max(0, workspace.Gravity) * CFG.GravityInfluence
-	local now = os.clock()
-	local vy = vel.Y
-	local dy = 0
-
-	local grounded = (st and st.grounded) or false
-	local timeSinceLand = st and st.lastLandT and (now - st.lastLandT) or 999
-	local jumpVy = computeJumpVy(hum, (st and st.lastJumpVy) or 0)
-
-	if grounded and timeSinceLand <= CFG.RejumpWindow and jumpVy > 1 then
-		local fallDy = vy * t - 0.5 * g * t * t
-		local rejumpDy = math.max(0, jumpVy * t - 0.5 * g * t * t)
-		local weight = CFG.RejumpBlend * (1 - (timeSinceLand / CFG.RejumpWindow))
-		dy = fallDy * (1 - weight) + rejumpDy * weight
-	elseif not grounded and vy < -4 and jumpVy > 1 and st and st.wasFalling then
-		local floorY = getFloorY(part.Position, mc, excl)
-		if floorY then
-			local distToFloor = math.max(0, (part.Position.Y - 2.6) - floorY)
-			local tLand = (g > 0) and (math.max(0, -vy - math.sqrt(math.max(0, vy * vy - 2 * g * distToFloor))) / g) or 999
-			if tLand > 0 and tLand < t then
-				local remT = t - tLand
-				local bounceDy = math.max(0, jumpVy * remT - 0.5 * g * remT * remT)
-				dy = -distToFloor + bounceDy * CFG.RejumpBlend
-			else
-				dy = vy * t - 0.5 * g * t * t
-			end
-		else
-			dy = vy * t - 0.5 * g * t * t
-		end
-	else
-		dy = vy * t - 0.5 * g * t * t
-	end
-
-	dy = math.clamp(dy, -CFG.MaxVerticalOffset, CFG.MaxVerticalOffset)
-	return part.Position + Vector3.new(dx, dy, dz)
-end
-
-local function pickShot(mc)
-	local lt = mc:FindFirstChild("LowerTorso") or mc:FindFirstChild("Torso") or mc:FindFirstChild("HumanoidRootPart") or mc:FindFirstChild("UpperTorso")
-	if not lt or not lt:IsA("BasePart") then return nil, nil end
-	local orig = clampInside(lt, lt.CFrame:PointToWorldSpace(Vector3.new(0, -lt.Size.Y * 0.35, 0)), 0.40)
-	local hum = mc:FindFirstChildOfClass("Humanoid")
-	local st = motionState[mc]
-	local excl = { mc }
-	if getChar() then table.insert(excl, getChar()) end
-
-	for _, part in ipairs(getBodyParts(mc)) do
-		local pred = predictPartPos(part, mc, hum, st, orig, excl)
-		local tgt = clampInside(part, pred, 0.38)
-		if not pointBlocked(tgt, mc, excl) and pathClear(orig, tgt, mc, excl) then
-			return orig, tgt
-		end
-	end
-	return orig, clampInside(lt, lt.Position, 0.35)
-end
-
-local function findGun(cont)
-	if not cont then return nil end
-	local d = cont:FindFirstChild("Gun")
-	if d and d:IsA("Tool") then return d end
-	for _, o in ipairs(cont:GetDescendants()) do
-		if o:IsA("Tool") and o.Name == "Gun" then return o end
-	end
-	return nil
-end
-
-local function ensureGun()
-	local c, h, bp = getChar(), getHum(), LocalPlayer:FindFirstChild("Backpack")
-	if not c or not h or h.Health <= 0 then return nil end
-	local eq = findGun(c)
-	if eq then return eq end
-	local bg = findGun(bp)
-	if not bg then return nil end
-	h:EquipTool(bg)
-	local el = 0
-	while el < 0.5 do
-		eq = findGun(c)
-		if eq then return eq end
-		el += RunService.Heartbeat:Wait()
-	end
-	return findGun(c)
-end
-
-local function findSafeShotCFrame(gun, mc)
-	local char = getChar()
-	local root = getRoot()
-	if not char or not root then return nil end
-
-	local mRoot = mc:FindFirstChild("HumanoidRootPart") or mc:FindFirstChild("LowerTorso") or mc:FindFirstChild("Torso")
-	if not mRoot or not mRoot:IsA("BasePart") then return nil end
-
-	local basePos = root.Position
-	local lookPos = Vector3.new(mRoot.Position.X, basePos.Y, mRoot.Position.Z)
-	local baseCf = CFrame.lookAt(basePos, lookPos)
-	if isHandleClearAtCFrame(gun, baseCf, mc) then
-		return baseCf
-	end
-
-	local offsets = {
-		Vector3.new(0, 0, 2.5),
-		Vector3.new(2.5, 0, 0),
-		Vector3.new(-2.5, 0, 0),
-		Vector3.new(0, 0, -2.5),
-		Vector3.new(4.5, 0, 2.0),
-		Vector3.new(-4.5, 0, 2.0),
-		Vector3.new(0, 2.2, 1.5),
-		Vector3.new(0, -1.6, 2.0),
-	}
-	for _, off in ipairs(offsets) do
-		local candPos = basePos + off
-		if (candPos - basePos).Magnitude <= CFG.SafeTpMaxRadius then
-			local candCf = CFrame.lookAt(candPos, Vector3.new(mRoot.Position.X, candPos.Y, mRoot.Position.Z))
-			if isHandleClearAtCFrame(gun, candCf, mc) then
-				return candCf
-			end
-		end
-	end
-
-	local ringRadii = { 7, 11, 16 }
-	for _, r in ipairs(ringRadii) do
+	for r = 7, 16, 4.5 do
 		for deg = 0, 315, 45 do
 			local rad = math.rad(deg)
 			local candPos = mRoot.Position + Vector3.new(math.cos(rad) * r, 0.5, math.sin(rad) * r)
-			local candCf = CFrame.lookAt(candPos, Vector3.new(mRoot.Position.X, candPos.Y, mRoot.Position.Z))
-			if isHandleClearAtCFrame(gun, candCf, mc) then
-				return candCf
-			end
-		end
-	end
-
-	return nil
-end
-
-local function teleportForClearHandle(gun, mc)
-	local char = getChar()
-	local root = getRoot()
-	if not char or not root or not gun or not mc then return false end
-	if isHandleClearAtCFrame(gun, root.CFrame, mc) then
-		return true
-	end
-
-	local safeCf = findSafeShotCFrame(gun, mc)
-	if not safeCf then return false end
-
-	pcall(function()
-		root.AssemblyLinearVelocity = Vector3.zero
-		root.AssemblyAngularVelocity = Vector3.zero
-	end)
-	char:PivotTo(safeCf)
-	RunService.Heartbeat:Wait()
-	return isHandleClearAtCFrame(gun, root.CFrame, mc)
-end
-
-local function shootMurderer(forceClearHandle)
-	local now = os.clock()
-	if busy or (not forceClearHandle and (now - lastTapT) < CFG.TapDebounce) then return false end
-	lastTapT = now; busy = true
-
-	local fired = false
-	local gun = ensureGun()
-	if gun and gun:IsA("Tool") then
-		local mc = getMurderer()
-		if mc and not isMurdererMarkedDead() then
-			if forceClearHandle then
-				teleportForClearHandle(gun, mc)
-			end
-			local rem = gun:FindFirstChild("Shoot")
-			if not rem then
-				for _, desc in ipairs(gun:GetDescendants()) do
-					if desc:IsA("RemoteEvent") and desc.Name == "Shoot" then rem = desc; break end
-				end
-			end
-			if rem and rem:IsA("RemoteEvent") and (os.clock() - lastShotT) >= CFG.ShotCooldown then
-				local o, t = pickShot(mc)
-				if o and t and aliveChar(mc) and not isMurdererMarkedDead() and gun.Parent == getChar() then
-					lastShotT = os.clock()
-					fired = true
-					local lt = (t - o).Magnitude > 0.001 and t or (o + Vector3.new(0, 0, -1))
-					rem:FireServer(CFrame.lookAt(o, lt), CFrame.new(t))
+			if (candPos - root.Position).Magnitude <= CONFIG.SafeTpMaxRadius then
+				local candCf = CFrame.lookAt(candPos, Vector3.new(mRoot.Position.X, candPos.Y, mRoot.Position.Z))
+				if isHandleClearAtCFrame(gun, candCf, murdChar) then
+					pcall(function()
+						root.AssemblyLinearVelocity = Vector3.zero
+						root.AssemblyAngularVelocity = Vector3.zero
+						myChar:PivotTo(candCf)
+					end)
+					return
 				end
 			end
 		end
 	end
-
-	busy = false
-	return fired
 end
 
-local function runFullBagAutoShootLoop()
-	if autoShootLoopActive then return end
-	autoShootLoopActive = true
+local function runAutoShootWhenFullBag()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and hum and hum.Health > 0) then
+		return
+	end
 
-	local originCf = nil
-	local root0 = getRoot()
-	if root0 then originCf = root0.CFrame end
-
-	while State.AutoShootFullBag and isBagFull() and activeRoleAlive() do
-		if isMurdererMarkedDead() then
+	local guard = 0
+	while autoShootFullBagEnabled and isBagFull() and isAliveCharacter(char) and guard < 80 do
+		guard += 1
+		local mc = findMurdererCharacter()
+		if not mc then
 			break
 		end
 
-		local gun = ensureGun()
-		local mc = getMurderer()
-		if gun and mc and not isMurdererMarkedDead() then
-			local root = getRoot()
-			if root and not isHandleClearAtCFrame(gun, root.CFrame, mc) then
-				teleportForClearHandle(gun, mc)
-			end
-			shootMurderer(true)
+		local gun, equipped = findGunTool()
+		if not gun then
+			break
 		end
-
-		task.wait(CFG.AutoShootBurstInterval)
-	end
-
-	if CFG.SafeTpReturnAfterKill and originCf and activeRoleAlive() then
-		local char = getChar()
-		local root = getRoot()
-		if char and root then
+		if not equipped then
 			pcall(function()
-				root.AssemblyLinearVelocity = Vector3.zero
-				root.AssemblyAngularVelocity = Vector3.zero
-				char:PivotTo(originCf)
+				hum:EquipTool(gun)
 			end)
+			task.wait(0.1)
+			gun, equipped = findGunTool()
 		end
-	end
 
-	autoShootLoopActive = false
+		if gun and equipped then
+			tryTeleportClearShot(gun, mc)
+			local rem = gun:FindFirstChild("Shoot")
+			if not rem then
+				for _, desc in ipairs(gun:GetDescendants()) do
+					if desc:IsA("RemoteEvent") and desc.Name == "Shoot" then
+						rem = desc
+						break
+					end
+				end
+			end
+
+			local targetPart = (mc:FindFirstChild("HumanoidRootPart") :: BasePart?)
+				or (mc:FindFirstChild("UpperTorso") :: BasePart?)
+				or (mc:FindFirstChild("Torso") :: BasePart?)
+
+			if rem and rem:IsA("RemoteEvent") and targetPart and (os.clock() - lastShotT) >= CONFIG.ShotCooldown then
+				local vel = targetPart.AssemblyLinearVelocity
+				local dist = (targetPart.Position - (char:GetPivot().Position)).Magnitude
+				local tLead = math.clamp(dist / math.max(50, CONFIG.BulletSpeed), 0.015, 0.35)
+				local g = math.max(0, workspace.Gravity) * CONFIG.GravityInfluence
+				local predPos = targetPart.Position + Vector3.new(vel.X * tLead, vel.Y * tLead - 0.5 * g * tLead * tLead, vel.Z * tLead)
+				local orig = targetPart.Position
+				local myRoot = char:FindFirstChild("HumanoidRootPart")
+				if myRoot and myRoot:IsA("BasePart") then
+					orig = myRoot.Position + Vector3.new(0, 1.2, 0)
+				end
+				lastShotT = os.clock()
+				pcall(function()
+					rem:FireServer(CFrame.lookAt(orig, predPos), CFrame.new(predPos))
+				end)
+			end
+		end
+
+		task.wait(CONFIG.AutoShootBurstInterval)
+	end
 end
 
-task.spawn(function()
-	while true do
-		task.wait(CFG.AutoShootScanInterval)
-		if State.AutoShootFullBag and not autoShootLoopActive and activeRoleAlive() and isBagFull() and not isMurdererMarkedDead() then
-			task.spawn(runFullBagAutoShootLoop)
-		end
-	end
-end)
-
-addConn(RunService.Heartbeat:Connect(function(dt)
-	local mc = getMurderer()
-	if not mc then return end
-	local now = os.clock()
-	local sdt = math.clamp(dt or 0.016, 0.004, 0.08)
-
-	local root = mc:FindFirstChild("HumanoidRootPart") or mc:FindFirstChild("LowerTorso") or mc:FindFirstChild("Torso")
-	local hum = mc:FindFirstChildOfClass("Humanoid")
-	local st = motionState[mc]
-	if not st then
-		st = {
-			lastPos = root and root.Position or nil,
-			lastVel = Vector3.zero,
-			accel = Vector3.zero,
-			grounded = true,
-			wasFalling = false,
-			lastLandT = 0,
-			lastJumpVy = 0,
-		}
-		motionState[mc] = st
+-- ==================== UI (Christmas Art Edition) ====================
+local function createChristmasGui()
+	local old = playerGui:FindFirstChild("ChristmasFarmGui")
+	if old then
+		old:Destroy()
 	end
 
-	if root and root:IsA("BasePart") then
-		local pos = root.Position
-		local vel = root.AssemblyLinearVelocity
-		if st.lastPos then
-			local dispVel = (pos - st.lastPos) / sdt
-			if dispVel.Magnitude < 260 then vel = vel:Lerp(dispVel, 0.5) end
-		end
-		st.accel = (vel - st.lastVel) / sdt
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "ChristmasFarmGui"
+	screenGui.ResetOnSpawn = false
+	screenGui.IgnoreGuiInset = true
+	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screenGui.Parent = playerGui
 
-		local state = hum and hum:GetState()
-		local isAirState = state == Enum.HumanoidStateType.Freefall
-			or state == Enum.HumanoidStateType.Jumping
-			or state == Enum.HumanoidStateType.Flying
+	local baseW, baseH = 486, 444
+	local collapsedH = 52
 
-		local nowGrounded = not isAirState
-		if hum and nowGrounded and math.abs(vel.Y) > 6 then
-			local excl = { mc }
-			if getChar() then table.insert(excl, getChar()) end
-			if not getFloorY(pos, mc, excl) then nowGrounded = false end
-		end
+	local main = Instance.new("Frame")
+	main.Name = "Main"
+	main.Size = UDim2.fromOffset(baseW, baseH)
+	main.Position = UDim2.fromScale(0.5, 0.5)
+	main.AnchorPoint = Vector2.new(0.5, 0.5)
+	main.BackgroundColor3 = Color3.fromRGB(12, 24, 34)
+	main.BorderSizePixel = 0
+	main.ClipsDescendants = true
+	main.Parent = screenGui
+	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 18)
 
-		if not st.grounded and nowGrounded then st.lastLandT = now end
-		if vel.Y > 4 and (st.grounded or (now - st.lastLandT) <= CFG.RejumpWindow) then
-			if vel.Y > st.lastJumpVy then st.lastJumpVy = vel.Y end
+	local uiScale = Instance.new("UIScale")
+	uiScale.Parent = main
+
+	local function refreshScale()
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(baseW, baseH)
+		local sx = (vp.X - 24) / baseW
+		local sy = (vp.Y - 24) / baseH
+		uiScale.Scale = math.clamp(math.min(sx, sy, 1), 0.55, 1)
+	end
+	refreshScale()
+	do
+		local cam = workspace.CurrentCamera
+		if cam then
+			trackConn(cam:GetPropertyChangedSignal("ViewportSize"):Connect(refreshScale))
 		end
-		st.wasFalling = (not nowGrounded and vel.Y < -2)
-		st.grounded = nowGrounded
-		st.lastPos = pos
-		st.lastVel = vel
 	end
 
-	for _, n in ipairs({ "LowerTorso", "UpperTorso", "Torso", "Head", "HumanoidRootPart" }) do
-		local p = mc:FindFirstChild(n)
-		if p and p:IsA("BasePart") then
-			local prev = velHist[p]
-			local vel = p.AssemblyLinearVelocity
-			if prev and prev.pos and (now - prev.t) > 0.002 and (now - prev.t) < 0.25 then
-				local sv = (p.Position - prev.pos) / (now - prev.t)
-				if sv.Magnitude < 260 then vel = vel:Lerp(sv, 0.5) end
-			end
-			velHist[p] = { pos = p.Position, t = now, vel = vel, dt = sdt }
-		end
-	end
-end))
+	local outerStroke = Instance.new("UIStroke")
+	outerStroke.Thickness = 2.5
+	outerStroke.Color = Color3.fromRGB(246, 208, 118)
+	outerStroke.Transparency = 0.1
+	outerStroke.Parent = main
 
--- ===================== GUI (ПК + Android) =====================
-do
-	local sg = Instance.new("ScreenGui")
-	sg.Name = "MM2GrabAndShootGui"
-	sg.ResetOnSpawn = false
-	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	sg.Parent = PARENT
+	local bgGrad = Instance.new("UIGradient")
+	bgGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 56, 48)),
+		ColorSequenceKeypoint.new(0.45, Color3.fromRGB(12, 24, 36)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(82, 18, 28)),
+	})
+	bgGrad.Rotation = 32
+	bgGrad.Parent = main
 
-	local panel = Instance.new("Frame")
-	panel.Size = UDim2.fromOffset(256, 236)
-	panel.Position = UDim2.new(0.5, -128, 0.68, 0)
-	panel.BackgroundColor3 = Color3.fromRGB(22, 10, 12)
-	panel.BorderSizePixel = 0
-	panel.Active = true
-	panel.Parent = sg
-	panelRef = panel
-	Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 12)
-	local stroke = Instance.new("UIStroke", panel)
-	stroke.Color = Color3.fromRGB(205, 35, 50)
-	stroke.Thickness = 1
+	local header = Instance.new("Frame")
+	header.Name = "Header"
+	header.Size = UDim2.new(1, 0, 0, collapsedH)
+	header.BackgroundColor3 = Color3.fromRGB(142, 24, 38)
+	header.BorderSizePixel = 0
+	header.ZIndex = 3
+	header.Parent = main
 
-	local function makeDraggable(target)
-		local dragging, dragStart, startPos
-		target.InputBegan:Connect(function(inp)
-			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-				dragging = true; dragStart = inp.Position; startPos = target.Position
-			end
-		end)
-		addConn(UserInputService.InputChanged:Connect(function(inp)
-			if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
-				local d = inp.Position - dragStart
-				target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -130, 1, 0)
+	title.Position = UDim2.fromOffset(18, 2)
+	title.BackgroundTransparency = 1
+	title.Text = "🎄 Winter Hub  •  Fountain TP"
+	title.TextColor3 = Color3.fromRGB(255, 246, 224)
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 16
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.ZIndex = 6
+	title.Parent = header
+
+	local collapseBtn = Instance.new("TextButton")
+	collapseBtn.Size = UDim2.fromOffset(30, 30)
+	collapseBtn.Position = UDim2.new(1, -48, 0.5, 1)
+	collapseBtn.AnchorPoint = Vector2.new(1, 0.5)
+	collapseBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	collapseBtn.BackgroundTransparency = 0.82
+	collapseBtn.Text = "−"
+	collapseBtn.TextColor3 = Color3.fromRGB(255, 248, 235)
+	collapseBtn.Font = Enum.Font.GothamBold
+	collapseBtn.TextSize = 20
+	collapseBtn.ZIndex = 6
+	collapseBtn.Parent = header
+	Instance.new("UICorner", collapseBtn).CornerRadius = UDim.new(0, 9)
+
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.Size = UDim2.fromOffset(30, 30)
+	closeBtn.Position = UDim2.new(1, -12, 0.5, 1)
+	closeBtn.AnchorPoint = Vector2.new(1, 0.5)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	closeBtn.BackgroundTransparency = 0.82
+	closeBtn.Text = "×"
+	closeBtn.TextColor3 = Color3.fromRGB(255, 248, 235)
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 20
+	closeBtn.ZIndex = 6
+	closeBtn.Parent = header
+	Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 9)
+
+	do
+		local dragging = false
+		local dragStart = Vector2.zero
+		local startPos = UDim2.zero
+
+		trackConn(header.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragStart = input.Position
+				startPos = main.Position
 			end
 		end))
-		addConn(UserInputService.InputEnded:Connect(function(inp)
-			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+
+		trackConn(UserInputService.InputChanged:Connect(function(input)
+			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				local delta = input.Position - dragStart
+				local s = math.max(uiScale.Scale, 0.01)
+				main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X / s, startPos.Y.Scale, startPos.Y.Offset + delta.Y / s)
+			end
+		end))
+
+		trackConn(UserInputService.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 				dragging = false
 			end
 		end))
 	end
-	makeDraggable(panel)
 
-	local function createToggleRow(yPos, labelText, getState, setState, onEnable)
-		local row = Instance.new("Frame")
-		row.Size = UDim2.new(1, -16, 0, 38)
-		row.Position = UDim2.fromOffset(8, yPos)
-		row.BackgroundColor3 = Color3.fromRGB(36, 15, 20)
-		row.BorderSizePixel = 0
-		row.Parent = panel
-		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+	local bodyContainer = Instance.new("Frame")
+	bodyContainer.Name = "Body"
+	bodyContainer.Size = UDim2.new(1, 0, 1, -collapsedH)
+	bodyContainer.Position = UDim2.fromOffset(0, collapsedH)
+	bodyContainer.BackgroundTransparency = 1
+	bodyContainer.ZIndex = 2
+	bodyContainer.Parent = main
+
+	local sidebar = Instance.new("Frame")
+	sidebar.Size = UDim2.fromOffset(132, 344)
+	sidebar.Position = UDim2.fromOffset(14, 24)
+	sidebar.BackgroundColor3 = Color3.fromRGB(10, 22, 30)
+	sidebar.BackgroundTransparency = 0.25
+	sidebar.BorderSizePixel = 0
+	sidebar.ZIndex = 2
+	sidebar.Parent = bodyContainer
+	Instance.new("UICorner", sidebar).CornerRadius = UDim.new(0, 14)
+
+	local farmingTab = Instance.new("TextButton")
+	farmingTab.Size = UDim2.new(1, -14, 0, 42)
+	farmingTab.Position = UDim2.fromOffset(7, 8)
+	farmingTab.BackgroundColor3 = Color3.fromRGB(188, 38, 54)
+	farmingTab.Text = "❄️ Farming"
+	farmingTab.TextColor3 = Color3.fromRGB(255, 250, 240)
+	farmingTab.Font = Enum.Font.GothamBold
+	farmingTab.TextSize = 14
+	farmingTab.ZIndex = 3
+	farmingTab.Parent = sidebar
+	Instance.new("UICorner", farmingTab).CornerRadius = UDim.new(0, 11)
+
+	local farmingPage = Instance.new("Frame")
+	farmingPage.Name = "FarmingPage"
+	farmingPage.Size = UDim2.new(1, -172, 0, 344)
+	farmingPage.Position = UDim2.fromOffset(158, 24)
+	farmingPage.BackgroundColor3 = Color3.fromRGB(12, 24, 34)
+	farmingPage.BackgroundTransparency = 0.22
+	farmingPage.BorderSizePixel = 0
+	farmingPage.ZIndex = 2
+	farmingPage.Parent = bodyContainer
+	Instance.new("UICorner", farmingPage).CornerRadius = UDim.new(0, 14)
+
+	local function createSwitch(parent: Instance, yPos: number, titleText: string, subText: string, initial: boolean, onToggle: (boolean) -> ())
+		local card = Instance.new("Frame")
+		card.Size = UDim2.new(1, -20, 0, 56)
+		card.Position = UDim2.fromOffset(10, yPos)
+		card.BackgroundColor3 = Color3.fromRGB(22, 48, 56)
+		card.BackgroundTransparency = 0.14
+		card.BorderSizePixel = 0
+		card.ZIndex = 3
+		card.Parent = parent
+		Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
 
 		local lbl = Instance.new("TextLabel")
-		lbl.Size = UDim2.new(1, -66, 1, 0)
-		lbl.Position = UDim2.fromOffset(10, 0)
+		lbl.Size = UDim2.new(1, -86, 0, 22)
+		lbl.Position = UDim2.fromOffset(14, 6)
 		lbl.BackgroundTransparency = 1
-		lbl.Text = labelText
-		lbl.TextColor3 = Color3.new(1, 1, 1)
+		lbl.Text = titleText
+		lbl.TextColor3 = Color3.fromRGB(246, 252, 255)
 		lbl.Font = Enum.Font.GothamBold
-		lbl.TextSize = 10
-		lbl.TextWrapped = true
+		lbl.TextSize = 13
 		lbl.TextXAlignment = Enum.TextXAlignment.Left
-		lbl.Parent = row
+		lbl.ZIndex = 4
+		lbl.Parent = card
 
-		local track = Instance.new("TextButton")
-		track.Size = UDim2.fromOffset(48, 24)
-		track.Position = UDim2.new(1, -8, 0.5, 0)
-		track.AnchorPoint = Vector2.new(1, 0.5)
-		track.BackgroundColor3 = getState() and Color3.fromRGB(46, 185, 115) or Color3.fromRGB(64, 72, 82)
-		track.Text = ""
-		track.AutoButtonColor = false
-		track.Parent = row
-		Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+		local sub = Instance.new("TextLabel")
+		sub.Size = UDim2.new(1, -86, 0, 18)
+		sub.Position = UDim2.fromOffset(14, 29)
+		sub.BackgroundTransparency = 1
+		sub.Text = subText
+		sub.TextColor3 = Color3.fromRGB(182, 218, 234)
+		sub.Font = Enum.Font.Gotham
+		sub.TextSize = 10
+		sub.TextXAlignment = Enum.TextXAlignment.Left
+		sub.ZIndex = 4
+		sub.Parent = card
+
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.fromOffset(58, 30)
+		btn.Position = UDim2.new(1, -14, 0.5, 0)
+		btn.AnchorPoint = Vector2.new(1, 0.5)
+		btn.BackgroundColor3 = if initial then Color3.fromRGB(46, 185, 115) else Color3.fromRGB(54, 70, 82)
+		btn.Text = ""
+		btn.ZIndex = 4
+		btn.Parent = card
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
 
 		local knob = Instance.new("Frame")
-		knob.Size = UDim2.fromOffset(18, 18)
-		knob.Position = getState() and UDim2.fromOffset(27, 3) or UDim2.fromOffset(3, 3)
-		knob.BackgroundColor3 = Color3.new(1, 1, 1)
+		knob.Size = UDim2.fromOffset(24, 24)
+		knob.Position = if initial then UDim2.fromOffset(31, 3) else UDim2.fromOffset(3, 3)
+		knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 		knob.BorderSizePixel = 0
-		knob.Parent = track
+		knob.ZIndex = 5
+		knob.Parent = btn
 		Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
-		local function refresh()
-			local active = getState()
-			TweenService:Create(track, TweenInfo.new(0.16), {
-				BackgroundColor3 = active and Color3.fromRGB(46, 185, 115) or Color3.fromRGB(64, 72, 82),
+		local state = initial
+		local function setVisual(v: boolean)
+			state = v
+			TweenService:Create(btn, TweenInfo.new(0.18), {
+				BackgroundColor3 = if v then Color3.fromRGB(46, 185, 115) else Color3.fromRGB(54, 70, 82),
 			}):Play()
-			TweenService:Create(knob, TweenInfo.new(0.16), {
-				Position = active and UDim2.fromOffset(27, 3) or UDim2.fromOffset(3, 3),
+			TweenService:Create(knob, TweenInfo.new(0.18), {
+				Position = if v then UDim2.fromOffset(31, 3) else UDim2.fromOffset(3, 3),
 			}):Play()
 		end
 
-		track.MouseButton1Click:Connect(function()
-			setState(not getState())
-			refresh()
-			if getState() and onEnable then
-				onEnable()
-			end
-		end)
+		trackConn(btn.MouseButton1Click:Connect(function()
+			setVisual(not state)
+			onToggle(state)
+		end))
+
+		return btn, knob, setVisual
 	end
 
-	-- 1: Тумблер auto grab gun
-	createToggleRow(
+	local toggleBtn, knob, setFarmToggleVisual = createSwitch(
+		farmingPage,
 		8,
-		"auto grab gun",
-		function() return State.AutoGrab end,
-		function(v) State.AutoGrab = v end,
-		function()
-			if not hasGun() and activeRoleAlive() then
-				local d = findDrop()
-				if d then task.spawn(function() grabDrop(d) end) end
+		"Fountain TP Farm ❄️",
+		"Near-TP → Snap Pull → Full CD",
+		false,
+		function(v)
+			if v then
+				farmingEnabled = true
+				cycleIndex = 0
+				farmElapsedSec = 0
+				sessionCollected = 0
+				setManualControlsLocked(true)
+				if not farmThread then
+					farmThread = task.spawn(function()
+						-- запускается ниже
+					end)
+				end
 			end
 		end
 	)
 
-	-- 2: Тумблер auto shoot murderer(when full bag)
-	createToggleRow(
-		52,
-		"auto shoot murderer(when full bag)",
-		function() return State.AutoShootFullBag end,
-		function(v) State.AutoShootFullBag = v end,
-		function()
-			if isBagFull() and not isMurdererMarkedDead() then
-				task.spawn(runFullBagAutoShootLoop)
-			end
+	createSwitch(
+		farmingPage,
+		70,
+		"Auto Shoot (Full Bag)",
+		"Pause farm → Shoot Murderer",
+		autoShootFullBagEnabled,
+		function(v)
+			autoShootFullBagEnabled = v
 		end
 	)
 
-	-- 3: Тумблер Kill all (when full bag)
-	createToggleRow(
-		96,
-		"Kill all (when full bag)",
-		function() return State.KillAllWhenFullBag end,
-		function(v) State.KillAllWhenFullBag = v end,
-		function()
-			if isBagFull() and hasKnifeInBackpackOrChar() then
-				task.spawn(runKillAllWhenFullBagLoop)
-			end
+	createSwitch(
+		farmingPage,
+		132,
+		"Kill All (Full Bag)",
+		"Pause farm → Knife sweep",
+		killAllWhenFullBagEnabled,
+		function(v)
+			killAllWhenFullBagEnabled = v
 		end
 	)
 
-	-- 4: Тумблер anti-AFK
-	createToggleRow(
-		140,
-		"anti-AFK",
-		function() return State.AntiAFK end,
-		function(v) State.AntiAFK = v end,
-		function()
-			task.spawn(function() performAntiAFKTap(panelRef) end)
-		end
-	)
+	local trackerCard = Instance.new("Frame")
+	trackerCard.Size = UDim2.new(1, -20, 0, 62)
+	trackerCard.Position = UDim2.fromOffset(10, 196)
+	trackerCard.BackgroundColor3 = Color3.fromRGB(18, 36, 46)
+	trackerCard.BackgroundTransparency = 0.12
+	trackerCard.BorderSizePixel = 0
+	trackerCard.ZIndex = 3
+	trackerCard.Parent = farmingPage
+	Instance.new("UICorner", trackerCard).CornerRadius = UDim.new(0, 12)
 
-	local shootBtn = Instance.new("TextButton")
-	shootBtn.Size = UDim2.new(1, -16, 0, 40)
-	shootBtn.Position = UDim2.fromOffset(8, 188)
-	shootBtn.BackgroundColor3 = Color3.fromRGB(205, 35, 50)
-	shootBtn.TextColor3 = Color3.new(1, 1, 1)
-	shootBtn.Font = Enum.Font.GothamBold
-	shootBtn.TextSize = 12
-	shootBtn.Text = "SHOOT MURDERER [F]"
-	shootBtn.Parent = panel
-	Instance.new("UICorner", shootBtn).CornerRadius = UDim.new(0, 8)
-	shootBtn.MouseButton1Click:Connect(function()
-		task.spawn(function() shootMurderer(true) end)
-	end)
+	local timerBadge = Instance.new("TextLabel")
+	timerBadge.Size = UDim2.new(0.45, -12, 0, 20)
+	timerBadge.Position = UDim2.fromOffset(12, 6)
+	timerBadge.BackgroundTransparency = 1
+	timerBadge.Text = "⏱ 00:00"
+	timerBadge.TextColor3 = Color3.fromRGB(255, 232, 168)
+	timerBadge.Font = Enum.Font.GothamBold
+	timerBadge.TextSize = 12
+	timerBadge.TextXAlignment = Enum.TextXAlignment.Left
+	timerBadge.ZIndex = 4
+	timerBadge.Parent = trackerCard
 
-	addConn(UserInputService.InputBegan:Connect(function(inp, gp)
-		if not gp and inp.KeyCode == CFG.Hotkey then
-			task.spawn(function() shootMurderer(true) end)
+	local rateBadge = Instance.new("TextLabel")
+	rateBadge.Size = UDim2.new(0.55, -12, 0, 20)
+	rateBadge.Position = UDim2.new(0.45, 0, 0, 6)
+	rateBadge.BackgroundTransparency = 1
+	rateBadge.Text = "0/min"
+	rateBadge.TextColor3 = Color3.fromRGB(132, 240, 188)
+	rateBadge.Font = Enum.Font.GothamBold
+	rateBadge.TextSize = 11
+	rateBadge.TextXAlignment = Enum.TextXAlignment.Right
+	rateBadge.ZIndex = 4
+	rateBadge.Parent = trackerCard
+
+	local balanceLabel = Instance.new("TextLabel")
+	balanceLabel.Size = UDim2.new(0.52, -12, 0, 20)
+	balanceLabel.Position = UDim2.fromOffset(12, 28)
+	balanceLabel.BackgroundTransparency = 1
+	balanceLabel.Text = "🍬 Balance: 0"
+	balanceLabel.TextColor3 = Color3.fromRGB(248, 252, 255)
+	balanceLabel.Font = Enum.Font.GothamBold
+	balanceLabel.TextSize = 12
+	balanceLabel.TextXAlignment = Enum.TextXAlignment.Left
+	balanceLabel.ZIndex = 4
+	balanceLabel.Parent = trackerCard
+
+	local bagLabel = Instance.new("TextLabel")
+	bagLabel.Size = UDim2.new(0.48, -12, 0, 20)
+	bagLabel.Position = UDim2.new(0.52, 0, 0, 28)
+	bagLabel.BackgroundTransparency = 1
+	bagLabel.Text = "🎒 Bag: 0/0"
+	bagLabel.TextColor3 = Color3.fromRGB(182, 226, 255)
+	bagLabel.Font = Enum.Font.GothamBold
+	bagLabel.TextSize = 12
+	bagLabel.TextXAlignment = Enum.TextXAlignment.Right
+	bagLabel.ZIndex = 4
+	bagLabel.Parent = trackerCard
+
+	local statusLabel = Instance.new("TextLabel")
+	statusLabel.Size = UDim2.new(1, -20, 0, 32)
+	statusLabel.Position = UDim2.fromOffset(10, 268)
+	statusLabel.BackgroundColor3 = Color3.fromRGB(10, 20, 28)
+	statusLabel.BackgroundTransparency = 0.2
+	statusLabel.Text = "Status: Idle"
+	statusLabel.TextColor3 = Color3.fromRGB(224, 242, 252)
+	statusLabel.Font = Enum.Font.GothamMedium
+	statusLabel.TextSize = 11
+	statusLabel.ZIndex = 3
+	statusLabel.Parent = farmingPage
+	Instance.new("UICorner", statusLabel).CornerRadius = UDim.new(0, 10)
+
+	local speedLabel = Instance.new("TextLabel")
+	speedLabel.Size = UDim2.new(1, -20, 0, 18)
+	speedLabel.Position = UDim2.fromOffset(10, 306)
+	speedLabel.BackgroundTransparency = 1
+	speedLabel.Text = ("Toggle UI: %s  |  Anchor Scan: %.1fs"):format(CONFIG.ToggleKey.Name, CONFIG.FountainScanDelay)
+	speedLabel.TextColor3 = Color3.fromRGB(168, 200, 214)
+	speedLabel.Font = Enum.Font.Gotham
+	speedLabel.TextSize = 10
+	speedLabel.ZIndex = 3
+	speedLabel.Parent = farmingPage
+
+	local collapsed = false
+	trackConn(collapseBtn.MouseButton1Click:Connect(function()
+		collapsed = not collapsed
+		bodyContainer.Visible = not collapsed
+		collapseBtn.Text = if collapsed then "+" else "−"
+		TweenService:Create(main, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = UDim2.fromOffset(baseW, if collapsed then collapsedH else baseH),
+		}):Play()
+	end))
+
+	trackConn(closeBtn.MouseButton1Click:Connect(function()
+		main.Visible = false
+	end))
+
+	trackConn(UserInputService.InputBegan:Connect(function(input, gp)
+		if not gp and input.KeyCode == CONFIG.ToggleKey then
+			main.Visible = not main.Visible
 		end
 	end))
+
+	local trackerAccum = 0
+	trackConn(RunService.RenderStepped:Connect(function(dt)
+		if farmingEnabled and not fullBagActionActive then
+			farmElapsedSec += dt
+		end
+		if not main.Visible or collapsed then
+			return
+		end
+		trackerAccum += dt
+		if trackerAccum >= 0.25 then
+			trackerAccum = 0
+			timerBadge.Text = "⏱ " .. formatTimer(farmElapsedSec)
+			local rate = if farmElapsedSec > 1 then math.floor((sessionCollected / farmElapsedSec) * 60 + 0.5) else 0
+			rateBadge.Text = ("%d/min"):format(rate)
+			balanceLabel.Text = ("🍬 Balance: %s"):format(formatComma(getCandyBalance()))
+			bagLabel.Text = if bagMaxCoins > 0 then ("🎒 Bag: %d/%d"):format(bagCurrentCoins, bagMaxCoins) else ("🎒 Bag: %d"):format(bagCurrentCoins)
+		end
+	end))
+
+	return {
+		screenGui = screenGui,
+		main = main,
+		toggleBtn = toggleBtn,
+		knob = knob,
+		setFarmToggleVisual = setFarmToggleVisual,
+		statusLabel = statusLabel,
+	}
+end
+
+local ui = createChristmasGui()
+
+setStatusText = function(text: string)
+	if ui and ui.statusLabel then
+		ui.statusLabel.Text = text
+	end
+end
+
+-- ==================== Remotes ====================
+local function resetForNewMap()
+	table.clear(roundRolesCache)
+	table.clear(collectedCoinIds)
+	bagFullByRemote = false
+	bagCurrentCoins = 0
+	bagMaxCoins = 0
+	roundActive = false
+	hasReceivedRoleData = false
+	fountainAnchorCFrame = nil
+end
+
+local function ingestRolesTable(data: any, replaceAll: boolean, markRoundActive: boolean?)
+	if type(data) ~= "table" then
+		return
+	end
+	if replaceAll then
+		table.clear(roundRolesCache)
+	end
+	for playerName, info in pairs(data) do
+		if type(info) == "table" and info.Role then
+			roundRolesCache[tostring(playerName)] = {
+				Role = tostring(info.Role),
+				Dead = info.Dead == true,
+			}
+			hasReceivedRoleData = true
+		end
+	end
+	if markRoundActive ~= nil then
+		roundActive = markRoundActive
+	elseif next(roundRolesCache) ~= nil then
+		roundActive = true
+	end
+end
+
+do
+	local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
+	local gameplayFolder = remotesFolder and remotesFolder:FindFirstChild("Gameplay")
+	if gameplayFolder then
+		local loadingMapEvent = gameplayFolder:FindFirstChild("LoadingMap")
+		if loadingMapEvent and loadingMapEvent:IsA("RemoteEvent") then
+			trackConn(loadingMapEvent.OnClientEvent:Connect(resetForNewMap))
+		end
+		local fadeEvent = gameplayFolder:FindFirstChild("Fade")
+		if fadeEvent and fadeEvent:IsA("RemoteEvent") then
+			trackConn(fadeEvent.OnClientEvent:Connect(function(data)
+				ingestRolesTable(data, true, true)
+			end))
+		end
+		local playerDataChangedEvent = gameplayFolder:FindFirstChild("PlayerDataChanged")
+		if playerDataChangedEvent and playerDataChangedEvent:IsA("RemoteEvent") then
+			trackConn(playerDataChangedEvent.OnClientEvent:Connect(function(data)
+				ingestRolesTable(data, false, nil)
+			end))
+		end
+		local roundStartEvent = gameplayFolder:FindFirstChild("RoundStart")
+		if roundStartEvent and roundStartEvent:IsA("RemoteEvent") then
+			trackConn(roundStartEvent.OnClientEvent:Connect(function(_, data)
+				ingestRolesTable(data, true, true)
+			end))
+		end
+		local roundEndEvent = gameplayFolder:FindFirstChild("RoundEnd")
+		if roundEndEvent and roundEndEvent:IsA("RemoteEvent") then
+			trackConn(roundEndEvent.OnClientEvent:Connect(function()
+				roundActive = false
+			end))
+		end
+		local coinsStartedEvent = gameplayFolder:FindFirstChild("CoinsStarted")
+		if coinsStartedEvent and coinsStartedEvent:IsA("RemoteEvent") then
+			trackConn(coinsStartedEvent.OnClientEvent:Connect(function(bagMap: any)
+				table.clear(collectedCoinIds)
+				bagFullByRemote = false
+				bagCurrentCoins = 0
+				bagMaxCoins = 0
+				activeBagId = nil
+				activeCurrencyId = nil
+				if type(bagMap) == "table" then
+					for bagName, info in pairs(bagMap) do
+						if type(info) == "table" then
+							activeBagId = tostring(bagName)
+							if type(info.CurrencyID) == "string" then
+								activeCurrencyId = info.CurrencyID
+							end
+							if type(info.MaxCoins) == "number" then
+								bagMaxCoins = info.MaxCoins
+							end
+							break
+						end
+					end
+				end
+			end))
+		end
+		local coinCollectedEvent = gameplayFolder:FindFirstChild("CoinCollected")
+		if coinCollectedEvent and coinCollectedEvent:IsA("RemoteEvent") then
+			trackConn(coinCollectedEvent.OnClientEvent:Connect(function(bagOrCoinId, currentCoins, maxCoins)
+				if type(bagOrCoinId) == "string" then
+					activeBagId = bagOrCoinId
+				end
+				if type(currentCoins) == "number" then
+					local delta = currentCoins - bagCurrentCoins
+					if delta > 0 then
+						sessionCollected += delta
+					end
+					bagCurrentCoins = currentCoins
+				end
+				if type(maxCoins) == "number" then
+					bagMaxCoins = maxCoins
+					if maxCoins > 0 and bagCurrentCoins >= maxCoins then
+						bagFullByRemote = true
+						if type(bagOrCoinId) == "string" then
+							collectedCoinIds[bagOrCoinId] = true
+						end
+					end
+				end
+			end))
+		end
+	end
+end
+
+-- ==================== Coins & Movement Helpers ====================
+local cachedCoinContainers: { Instance } = {}
+local lastContainerScan = 0
+
+local function refreshCoinContainers()
+	table.clear(cachedCoinContainers)
+	for _, mapObj in ipairs(workspace:GetChildren()) do
+		local container = mapObj:FindFirstChild("CoinContainer")
+		if container then
+			table.insert(cachedCoinContainers, container)
+		end
+	end
+	lastContainerScan = os.clock()
+end
+refreshCoinContainers()
+
+local function isValidCoinVisual(part: Instance?): boolean
+	if not part or not part:IsA("BasePart") or not part.Parent or not part:IsDescendantOf(workspace) then
+		return false
+	end
+	if part:GetAttribute("Delete") == true or part:GetAttribute("Collected") == true or part.Transparency >= 0.99 then
+		return false
+	end
+	local coinId = part:GetAttribute("CoinID")
+	return not (coinId ~= nil and collectedCoinIds[tostring(coinId)])
+end
+
+local function pickNextTarget(rootPos: Vector3): BasePart?
+	if os.clock() - lastContainerScan >= CONFIG.CoinScanInterval then
+		refreshCoinContainers()
+	end
+	local seen: { [BasePart]: boolean } = {}
+	local bestCluster: BasePart? = nil
+	local bestClusterDist = math.huge
+	local bestAny: BasePart? = nil
+	local bestAnyDist = math.huge
+
+	local function check(inst: Instance?)
+		if not isValidCoinVisual(inst) then
+			return
+		end
+		local p = inst :: BasePart
+		if seen[p] then
+			return
+		end
+		seen[p] = true
+		local d = (p.Position - rootPos).Magnitude
+		if d < bestAnyDist then
+			bestAnyDist = d
+			bestAny = p
+		end
+		if d <= CONFIG.ClusterRadius and d < bestClusterDist then
+			bestClusterDist = d
+			bestCluster = p
+		end
+	end
+
+	for _, tagged in ipairs(CollectionService:GetTagged("CoinVisual")) do
+		check(tagged)
+	end
+	for _, container in ipairs(cachedCoinContainers) do
+		if container.Parent then
+			for _, cs in ipairs(container:GetChildren()) do
+				if cs.Name == "Coin_Server" then
+					check(cs:FindFirstChild("CoinVisual"))
+				end
+			end
+		end
+	end
+	return bestCluster or bestAny
+end
+
+getFeetOffset = function(character: Model, root: BasePart): number
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local leftFoot = character:FindFirstChild("LeftFoot")
+	local rightFoot = character:FindFirstChild("RightFoot")
+	if leftFoot and leftFoot:IsA("BasePart") and rightFoot and rightFoot:IsA("BasePart") then
+		local avgFootY = (leftFoot.Position.Y + rightFoot.Position.Y) * 0.5
+		local footHalfHeight = (leftFoot.Size.Y + rightFoot.Size.Y) * 0.25
+		return (root.Position.Y - avgFootY) + footHalfHeight
+	end
+	if humanoid and humanoid.HipHeight > 0 then
+		return humanoid.HipHeight + (root.Size.Y * 0.5)
+	end
+	return 2.8
+end
+
+restoreAutoFarmNoClip = function()
+	for part, prevCollide in pairs(autoFarmNoClipSaved) do
+		if part and part.Parent then
+			pcall(function()
+				part.CanCollide = prevCollide
+			end)
+		end
+		autoFarmNoClipSaved[part] = nil
+	end
+end
+
+local function isFloorPart(part: BasePart, feetY: number): boolean
+	if part.Name == "Block" and part.Material == Enum.Material.Ice then
+		return true
+	end
+	local topY = part.Position.Y + part.Size.Y * 0.5
+	local isHorizontalSlab = math.max(part.Size.X, part.Size.Z) >= 6 and part.Size.Y <= 4.5
+	return (isHorizontalSlab and topY <= feetY + 0.55) or (topY <= feetY - 0.15)
+end
+
+applyAutoFarmNoClip = function(char: Model, root: BasePart)
+	if not CONFIG.AutoFarmNoClip then
+		return
+	end
+	local rootPos = root.Position
+	local feetY = rootPos.Y - getFeetOffset(char, root)
+	local op = OverlapParams.new()
+	op.FilterType = Enum.RaycastFilterType.Exclude
+	op.FilterDescendantsInstances = { char }
+	for _, part in ipairs(workspace:GetPartBoundsInRadius(rootPos, CONFIG.AutoFarmNoClipRadius, op)) do
+		if part:IsA("BasePart") and part.CanCollide and not isFloorPart(part, feetY) then
+			if autoFarmNoClipSaved[part] == nil then
+				autoFarmNoClipSaved[part] = part.CanCollide
+			end
+			part.CanCollide = false
+		end
+	end
+end
+
+setManualControlsLocked = function(locked: boolean)
+	if not CONFIG.LockControlsDuringFarm then
+		return
+	end
+	local char = player.Character
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	if locked then
+		if not controlsLocked then
+			controlsLocked = true
+			if humanoid then
+				savedHumanoidState.walkSpeed = humanoid.WalkSpeed
+				savedHumanoidState.jumpPower = humanoid.JumpPower
+				savedHumanoidState.jumpHeight = humanoid.JumpHeight
+				savedHumanoidState.useJumpPower = humanoid.UseJumpPower
+			end
+			pcall(function()
+				ContextActionService:BindActionAtPriority("WinterFarmBlockJump", function()
+					return Enum.ContextActionResult.Sink
+				end, false, Enum.ContextActionPriority.High.Value + 50, Enum.PlayerActions.CharacterJump)
+				ContextActionService:BindActionAtPriority("WinterFarmBlockMove", function()
+					return Enum.ContextActionResult.Sink
+				end, false, Enum.ContextActionPriority.High.Value + 50, Enum.PlayerActions.CharacterForward, Enum.PlayerActions.CharacterBackward, Enum.PlayerActions.CharacterLeft, Enum.PlayerActions.CharacterRight)
+			end)
+		end
+		if humanoid then
+			humanoid.AutoRotate = false
+			humanoid.WalkSpeed = 0
+			humanoid.UseJumpPower = true
+			humanoid.JumpPower = 0
+			humanoid.JumpHeight = 0
+			humanoid:Move(Vector3.zero, false)
+			humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, false)
+		end
+	else
+		if controlsLocked then
+			controlsLocked = false
+			pcall(function()
+				ContextActionService:UnbindAction("WinterFarmBlockJump")
+				ContextActionService:UnbindAction("WinterFarmBlockMove")
+			end)
+		end
+		if humanoid then
+			humanoid.AutoRotate = true
+			humanoid.WalkSpeed = if savedHumanoidState.walkSpeed > 0 then savedHumanoidState.walkSpeed else CONFIG.DefaultFarmSpeed
+			humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+			humanoid.UseJumpPower = savedHumanoidState.useJumpPower
+			if savedHumanoidState.useJumpPower then
+				humanoid.JumpPower = if savedHumanoidState.jumpPower > 0 then savedHumanoidState.jumpPower else 50
+			else
+				humanoid.JumpHeight = if savedHumanoidState.jumpHeight > 0 then savedHumanoidState.jumpHeight else 7.2
+			end
+		end
+	end
+end
+
+local function colorDistance(a: Color3, b: Color3): number
+	local dr, dg, db = a.R - b.R, a.G - b.G, a.B - b.B
+	return math.sqrt(dr * dr + dg * dg + db * db)
+end
+
+findFountainIceAnchor = function(origin: Vector3): CFrame?
+	local bestPart: BasePart? = nil
+	local bestScore = math.huge
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") and obj.Name == "Block" and obj.Material == Enum.Material.Ice then
+			local transpDiff = math.abs(obj.Transparency - CONFIG.FountainTransparency)
+			local colDiff = colorDistance(obj.Color, CONFIG.FountainColor)
+			if transpDiff <= 0.12 and colDiff <= 0.25 then
+				local score = (obj.Position - origin).Magnitude + colDiff * 20
+				if score < bestScore then
+					bestScore = score
+					bestPart = obj
+				end
+			end
+		end
+	end
+	if bestPart then
+		return CFrame.new(bestPart.Position.X, bestPart.Position.Y + (bestPart.Size.Y * 0.5) + 3.0, bestPart.Position.Z)
+	end
+	return nil
+end
+
+local function teleportFeetToFrame(cf: CFrame, lookAtPos: Vector3?)
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and root and root:IsA("BasePart") and humanoid and humanoid.Health > 0) then
+		return
+	end
+	local targetCf = cf
+	if lookAtPos then
+		local flatDir = Vector3.new(lookAtPos.X - cf.Position.X, 0, lookAtPos.Z - cf.Position.Z)
+		if flatDir.Magnitude > 1e-4 then
+			targetCf = CFrame.lookAt(cf.Position, cf.Position + flatDir.Unit)
+		end
+	end
+	setManualControlsLocked(true)
+	humanoid.AutoRotate = false
+	humanoid.PlatformStand = false
+	root.Anchored = false
+	char:PivotTo(targetCf)
+	if farmingEnabled and not fullBagActionActive then
+		applyAutoFarmNoClip(char, root)
+	end
+	for _, desc in ipairs(char:GetDescendants()) do
+		if desc:IsA("BasePart") then
+			desc.AssemblyLinearVelocity = Vector3.zero
+			desc.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+end
+
+local function pullIntoCoinVisual(character: Model, root: BasePart, coinPart: BasePart)
+	if not (coinPart and coinPart.Parent) then
+		return
+	end
+	applyAutoFarmNoClip(character, root)
+	local feetOffset = getFeetOffset(character, root)
+	local targetCenter = Vector3.new(coinPart.Position.X, coinPart.Position.Y + (feetOffset * 0.45), coinPart.Position.Z)
+	local snapDir = targetCenter - root.Position
+	local snapUnit = if snapDir.Magnitude > 1e-4 then snapDir.Unit else Vector3.new(0, 0, -1)
+	if snapDir.Magnitude > CONFIG.CoinPullSnapDistance then
+		character:PivotTo(CFrame.lookAt(root.Position + snapUnit * (snapDir.Magnitude - 0.6), coinPart.Position))
+	end
+	local elapsed = 0
+	while farmingEnabled and not fullBagActionActive and coinPart.Parent and elapsed < CONFIG.CoinPullDuration do
+		local curPos = coinPart.Position
+		local toCoin = curPos - root.Position
+		local dir = if toCoin.Magnitude > 1e-4 then toCoin.Unit else snapUnit
+		root.AssemblyLinearVelocity = dir * math.max(CONFIG.CoinPullSpeed, toCoin.Magnitude * 24)
+		elapsed += task.wait(0.016)
+	end
+end
+
+local function stopFarming(reason: string?)
+	farmingEnabled = false
+	farmThread = nil
+	ui.setFarmToggleVisual(false)
+	restoreAutoFarmNoClip()
+	setManualControlsLocked(false)
+	setStatusText(reason or "Status: Stopped")
+end
+
+local function runFountainTeleportLoop()
+	while farmingEnabled do
+		if fullBagActionActive then
+			task.wait(0.15)
+			continue
+		end
+
+		local roundOk, roundReason = canFarmThisRound()
+		if not roundOk then
+			restoreAutoFarmNoClip()
+			setManualControlsLocked(false)
+			setStatusText(roundReason)
+			task.wait(0.5)
+			continue
+		end
+
+		if isBagFull() then
+			restoreAutoFarmNoClip()
+			setManualControlsLocked(false)
+			setStatusText("Status: Bag FULL — waiting triggers 🎒")
+			task.wait(0.35)
+			continue
+		end
+
+		local char = player.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+		if not (char and root and root:IsA("BasePart") and humanoid and humanoid.Health > 0) then
+			task.wait(0.5)
+			continue
+		end
+
+		if not fountainAnchorCFrame then
+			fountainAnchorCFrame = findFountainIceAnchor(root.Position)
+		end
+		if not fountainAnchorCFrame then
+			setStatusText("Status: Fountain Ice Block not found")
+			task.wait(0.5)
+			continue
+		end
+		local anchorCf = fountainAnchorCFrame :: CFrame
+
+		local target = pickNextTarget(root.Position)
+		if not target then
+			teleportFeetToFrame(anchorCf, nil)
+			setStatusText("Status: At Anchor — waiting CoinVisual...")
+			task.wait(math.max(CONFIG.FountainScanDelay, 0.5))
+			continue
+		end
+
+		local feetOffset = getFeetOffset(char, root)
+		local topOfCoinY = target.Position.Y + (target.Size.Y * 0.5) - CONFIG.FootContactInset
+		local flatDir = Vector3.new(target.Position.X - root.Position.X, 0, target.Position.Z - root.Position.Z)
+		local dir = if flatDir.Magnitude > 1e-4 then flatDir.Unit else Vector3.new(0, 0, -1)
+		local approachPos = target.Position - (dir * CONFIG.CoinApproachDistance)
+		local approachCf = CFrame.lookAt(Vector3.new(approachPos.X, topOfCoinY + feetOffset, approachPos.Z), target.Position)
+
+		setStatusText(("Status: TP Near → Snap Pull → Wait %.1fs"):format(CONFIG.TeleportDelay))
+		teleportFeetToFrame(approachCf, target.Position)
+		pullIntoCoinVisual(char, root, target)
+
+		local waited = 0
+		while farmingEnabled and not fullBagActionActive and not isBagFull() and waited < CONFIG.TeleportDelay do
+			waited += task.wait(0.1)
+		end
+		if not fullBagActionActive then
+			teleportFeetToFrame(anchorCf, nil)
+		end
+	end
+
+	restoreAutoFarmNoClip()
+	setManualControlsLocked(false)
+end
+
+-- ==================== Full Bag Orchestrator ====================
+fullBagWatcherThread = task.spawn(function()
+	while true do
+		task.wait(CONFIG.FullBagPollInterval)
+		if fullBagActionActive or not isBagFull() or not isAliveCharacter(player.Character) then
+			continue
+		end
+
+		local wantKillAll = killAllWhenFullBagEnabled and hasKnifeInBackpackOrChar()
+		local wantAutoShoot = autoShootFullBagEnabled and (findMurdererCharacter() ~= nil)
+		if not wantKillAll and not wantAutoShoot then
+			continue
+		end
+
+		fullBagActionActive = true
+		restoreAutoFarmNoClip()
+		setManualControlsLocked(false)
+
+		local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+		local originCf = fountainAnchorCFrame or (if root and root:IsA("BasePart") then root.CFrame else nil)
+
+		local ok, err = pcall(function()
+			if wantKillAll then
+				setStatusText("Status: Full Bag → Kill All 🔪")
+				runKillAllWhenFullBag(originCf)
+			end
+			if wantAutoShoot and isBagFull() and findMurdererCharacter() ~= nil then
+				setStatusText("Status: Full Bag → Auto Shoot 🔫")
+				runAutoShootWhenFullBag()
+			end
+		end)
+		if not ok then
+			warn("[FullBagAction]", err)
+		end
+
+		if CONFIG.ReturnToAnchorAfterFullBag and originCf and isAliveCharacter(player.Character) then
+			local char = player.Character :: Model
+			local r = char:FindFirstChild("HumanoidRootPart")
+			if r and r:IsA("BasePart") then
+				pcall(function()
+					r.AssemblyLinearVelocity = Vector3.zero
+					r.AssemblyAngularVelocity = Vector3.zero
+					char:PivotTo(originCf)
+				end)
+			end
+		end
+
+		fullBagActionActive = false
+	end
+end)
+
+trackConn(ui.toggleBtn.MouseButton1Click:Connect(function()
+	if farmingEnabled then
+		stopFarming("Status: Stopped by user")
+		return
+	end
+	farmingEnabled = true
+	cycleIndex = 0
+	farmElapsedSec = 0
+	sessionCollected = 0
+	ui.setFarmToggleVisual(true)
+	setManualControlsLocked(true)
+	if not farmThread then
+		farmThread = task.spawn(runFountainTeleportLoop)
+	end
+end))
+
+trackConn(player.CharacterAdded:Connect(function()
+	fountainAnchorCFrame = nil
+	controlsLocked = false
+	table.clear(autoFarmNoClipSaved)
+end))
+
+if CONFIG.AntiKickEnabled then
+	stopAdvancedAntiKick = createAdvancedAntiKick(player, trackConn, function()
+		return stateHolder.__WinterFountainFarmCleanup ~= nil
+	end)
+end
+
+stateHolder.__WinterFountainFarmCleanup = function()
+	farmingEnabled = false
+	fullBagActionActive = false
+	farmThread = nil
+	if fullBagWatcherThread then
+		pcall(task.cancel, fullBagWatcherThread)
+		fullBagWatcherThread = nil
+	end
+	restoreAutoFarmNoClip()
+	setManualControlsLocked(false)
+	if stopAdvancedAntiKick then
+		pcall(stopAdvancedAntiKick)
+		stopAdvancedAntiKick = nil
+	end
+	for _, conn in ipairs(connections) do
+		conn:Disconnect()
+	end
+	table.clear(connections)
+	if ui and ui.screenGui then
+		ui.screenGui:Destroy()
+	end
 end
