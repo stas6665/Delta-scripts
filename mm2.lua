@@ -9,6 +9,11 @@ local ContextActionService = game:GetService("ContextActionService")
 local CollectionService = game:GetService("CollectionService")
 
 local player = Players.LocalPlayer
+if not player then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	player = Players.LocalPlayer
+end
+
 local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
@@ -39,9 +44,6 @@ local CONFIG = {
 	AntiKickEnabled = false,
 	AntiKickPulseInterval = 45,
 	AntiKickCameraJitterRad = 0.001,
-	AntiKickUseVirtualUser = false,
-	AntiKickUseVirtualInput = false,
-	AntiKickDisableDefaultIdled = false,
 
 	-- Full Bag Triggers
 	AutoShootFullBagDefault = false,
@@ -59,8 +61,21 @@ local CONFIG = {
 	ReturnToAnchorAfterFullBag = true,
 }
 
-local stateHolder = (getgenv and getgenv() or _G) :: any
-if stateHolder.__WinterFountainFarmCleanup then
+local function safeGetEnv(): { [string]: any }
+	local ok, env = pcall(function()
+		if type(getgenv) == "function" then
+			return getgenv()
+		end
+		return nil
+	end)
+	if ok and type(env) == "table" then
+		return env
+	end
+	return _G :: any
+end
+
+local stateHolder = safeGetEnv()
+if type(stateHolder.__WinterFountainFarmCleanup) == "function" then
 	pcall(stateHolder.__WinterFountainFarmCleanup)
 end
 
@@ -85,12 +100,7 @@ local sessionCollected = 0
 local autoShootFullBagEnabled = CONFIG.AutoShootFullBagDefault
 local killAllWhenFullBagEnabled = CONFIG.KillAllWhenFullBagDefault
 
-local savedHumanoidState: {
-	walkSpeed: number,
-	jumpPower: number,
-	jumpHeight: number,
-	useJumpPower: boolean,
-} = {
+local savedHumanoidState = {
 	walkSpeed = 16,
 	jumpPower = 50,
 	jumpHeight = 7.2,
@@ -102,6 +112,16 @@ local autoFarmNoClipSaved: { [BasePart]: boolean } = {}
 local function trackConn(conn: RBXScriptConnection): RBXScriptConnection
 	table.insert(connections, conn)
 	return conn
+end
+
+local function safeTouch(partA: BasePart, partB: BasePart)
+	local okFn, touchFn = pcall(function()
+		return (getgenv and getgenv().firetouchinterest) or firetouchinterest
+	end)
+	if okFn and type(touchFn) == "function" then
+		pcall(touchFn, partA, partB, 0)
+		pcall(touchFn, partA, partB, 1)
+	end
 end
 
 -- ==================== ProfileData & Candy Helpers ====================
@@ -192,10 +212,8 @@ local function createAdvancedAntiKick(
 			if not running or not isAliveState() then
 				break
 			end
-
 			flip = not flip
 			local angle = if flip then CONFIG.AntiKickCameraJitterRad else -CONFIG.AntiKickCameraJitterRad
-
 			local cam = workspace.CurrentCamera
 			if cam then
 				pcall(function()
@@ -223,7 +241,6 @@ local function getMyRoleAndDead(): (string, boolean)
 	if entry then
 		return entry.Role, entry.Dead == true
 	end
-
 	local attrRole = player:GetAttribute("Role")
 	local attrDead = player:GetAttribute("Dead")
 	local roleStr = if type(attrRole) == "string" then attrRole else ""
@@ -243,20 +260,16 @@ end
 
 local function canFarmThisRound(): (boolean, string)
 	local myRole, isDead = getMyRoleAndDead()
-
 	if isDead or not isAliveCharacter(player.Character) then
 		return false, "Status: You are DEAD — waiting"
 	end
-
 	if myRole == "" then
 		return false, "Status: No role assigned — waiting"
 	end
-
 	if CONFIG.StrictRoundCheck then
 		if hasReceivedRoleData and not roundActive then
 			return false, "Status: Round not active — waiting"
 		end
-
 		if next(roundRolesCache) ~= nil then
 			local hasAliveRole = false
 			for _, entry in pairs(roundRolesCache) do
@@ -270,7 +283,6 @@ local function canFarmThisRound(): (boolean, string)
 			end
 		end
 	end
-
 	return true, ("Status: Farming (%s)..."):format(myRole)
 end
 
@@ -315,13 +327,14 @@ local function isBagFull(): boolean
 	return bagFullByRemote
 end
 
--- ==================== Forward Declarations for Full Bag Actions ====================
+-- ==================== Forward Declarations ====================
 local restoreAutoFarmNoClip: () -> ()
 local setManualControlsLocked: (locked: boolean) -> ()
 local setStatusText: (text: string) -> ()
 local getFeetOffset: (character: Model, root: BasePart) -> number
 local applyAutoFarmNoClip: (char: Model, root: BasePart) -> ()
 local findFountainIceAnchor: (origin: Vector3) -> CFrame?
+local runFountainTeleportLoop: () -> ()
 
 -- ==================== Knife / Kill All (Full Bag) ====================
 local lastKnifeEquipT = 0
@@ -385,8 +398,7 @@ local function collectAliveKillTargets()
 	for _, p in ipairs(Players:GetPlayers()) do
 		if p ~= player and p.Parent and p.Character then
 			local entry = roundRolesCache[p.Name]
-			local isDeadInRound = entry ~= nil and entry.Dead == true
-			if not isDeadInRound then
+			if not (entry ~= nil and entry.Dead == true) then
 				local hum = p.Character:FindFirstChildOfClass("Humanoid")
 				local hrp = p.Character:FindFirstChild("HumanoidRootPart")
 				local part = (if hrp and hrp:IsA("BasePart") then hrp else nil)
@@ -423,11 +435,8 @@ local function triggerKnifeStab(knifeTool: Tool, targetPart: BasePart)
 		end)
 	end
 	local handle = knifeTool:FindFirstChild("Handle")
-	if handle and handle:IsA("BasePart") and typeof(firetouchinterest) == "function" then
-		pcall(function()
-			(firetouchinterest :: any)(handle, targetPart, 0)
-			(firetouchinterest :: any)(handle, targetPart, 1)
-		end)
+	if handle and handle:IsA("BasePart") then
+		safeTouch(handle, targetPart)
 	end
 end
 
@@ -452,19 +461,16 @@ local function runKillAllWhenFullBag(anchorCf: CFrame?)
 		if not knifeTool then
 			break
 		end
-
 		local targets = collectAliveKillTargets()
 		if #targets == 0 then
 			break
 		end
-
 		if not equipped and (os.clock() - lastKnifeEquipT) >= CONFIG.KillAllEquipInterval then
 			lastKnifeEquipT = os.clock()
 			pcall(function()
 				hum:EquipTool(knifeTool)
 			end)
 		end
-
 		local cd = getKnifeCooldown(knifeTool)
 		if (os.clock() - lastKnifeAttackT) >= cd then
 			local strikePoint = origin.Position + (origin.LookVector * 1.8)
@@ -486,7 +492,6 @@ local function runKillAllWhenFullBag(anchorCf: CFrame?)
 			end
 			lastKnifeAttackT = os.clock()
 		end
-
 		task.wait(0.12)
 	end
 end
@@ -665,21 +670,20 @@ local function runAutoShootWhenFullBag()
 				or (mc:FindFirstChild("UpperTorso") :: BasePart?)
 				or (mc:FindFirstChild("Torso") :: BasePart?)
 
-			if rem and rem:IsA("RemoteEvent") and targetPart and (os.clock() - lastShotT) >= CONFIG.ShotCooldown then
+			local myRoot = char:FindFirstChild("HumanoidRootPart")
+			if rem and rem:IsA("RemoteEvent") and targetPart and myRoot and myRoot:IsA("BasePart") and (os.clock() - lastShotT) >= CONFIG.ShotCooldown then
 				local vel = targetPart.AssemblyLinearVelocity
-				local dist = (targetPart.Position - (char:GetPivot().Position)).Magnitude
-				local tLead = math.clamp(dist / math.max(50, CONFIG.BulletSpeed), 0.015, 0.35)
-				local g = math.max(0, workspace.Gravity) * CONFIG.GravityInfluence
-				local predPos = targetPart.Position + Vector3.new(vel.X * tLead, vel.Y * tLead - 0.5 * g * tLead * tLead, vel.Z * tLead)
-				local orig = targetPart.Position
-				local myRoot = char:FindFirstChild("HumanoidRootPart")
-				if myRoot and myRoot:IsA("BasePart") then
-					orig = myRoot.Position + Vector3.new(0, 1.2, 0)
+				local dist = (targetPart.Position - myRoot.Position).Magnitude
+				if dist <= CONFIG.MaxShotDistance then
+					local tLead = math.clamp(dist / math.max(50, CONFIG.BulletSpeed), 0.015, 0.35)
+					local g = math.max(0, workspace.Gravity) * CONFIG.GravityInfluence
+					local predPos = targetPart.Position + Vector3.new(vel.X * tLead, vel.Y * tLead - 0.5 * g * tLead * tLead, vel.Z * tLead)
+					local orig = myRoot.Position + Vector3.new(0, 1.2, 0)
+					lastShotT = os.clock()
+					pcall(function()
+						rem:FireServer(CFrame.lookAt(orig, predPos), CFrame.new(predPos))
+					end)
 				end
-				lastShotT = os.clock()
-				pcall(function()
-					rem:FireServer(CFrame.lookAt(orig, predPos), CFrame.new(predPos))
-				end)
 			end
 		end
 
@@ -865,7 +869,14 @@ local function createChristmasGui()
 	farmingPage.Parent = bodyContainer
 	Instance.new("UICorner", farmingPage).CornerRadius = UDim.new(0, 14)
 
-	local function createSwitch(parent: Instance, yPos: number, titleText: string, subText: string, initial: boolean, onToggle: (boolean) -> ())
+	local function createSwitch(
+		parent: Instance,
+		yPos: number,
+		titleText: string,
+		subText: string,
+		initial: boolean,
+		onToggle: (boolean) -> ()
+	)
 		local card = Instance.new("Frame")
 		card.Size = UDim2.new(1, -20, 0, 56)
 		card.Position = UDim2.fromOffset(10, yPos)
@@ -906,6 +917,7 @@ local function createChristmasGui()
 		btn.AnchorPoint = Vector2.new(1, 0.5)
 		btn.BackgroundColor3 = if initial then Color3.fromRGB(46, 185, 115) else Color3.fromRGB(54, 70, 82)
 		btn.Text = ""
+		btn.AutoButtonColor = false
 		btn.ZIndex = 4
 		btn.Parent = card
 		Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
@@ -952,33 +964,39 @@ local function createChristmasGui()
 				sessionCollected = 0
 				setManualControlsLocked(true)
 				if not farmThread then
-					farmThread = task.spawn(function()
-						-- запускается ниже
-					end)
+					farmThread = task.spawn(runFountainTeleportLoop)
 				end
+			else
+				farmingEnabled = false
+				farmThread = nil
+				restoreAutoFarmNoClip()
+				setManualControlsLocked(false)
+				setStatusText("Status: Stopped by user")
 			end
 		end
 	)
 
-	createSwitch(
+	local autoShootBtn, autoShootKnob, setAutoShootToggleVisual = createSwitch(
 		farmingPage,
 		70,
-		"Auto Shoot (Full Bag)",
+		"Auto shoot murderer(when full bag)",
 		"Pause farm → Shoot Murderer",
 		autoShootFullBagEnabled,
 		function(v)
 			autoShootFullBagEnabled = v
+			setStatusText(if v then "Status: Auto Shoot (Full Bag) ON" else "Status: Auto Shoot (Full Bag) OFF")
 		end
 	)
 
-	createSwitch(
+	local killAllBtn, killAllKnob, setKillAllToggleVisual = createSwitch(
 		farmingPage,
 		132,
-		"Kill All (Full Bag)",
+		"Kill All (when full bag)",
 		"Pause farm → Knife sweep",
 		killAllWhenFullBagEnabled,
 		function(v)
 			killAllWhenFullBagEnabled = v
+			setStatusText(if v then "Status: Kill All (Full Bag) ON" else "Status: Kill All (Full Bag) OFF")
 		end
 	)
 
@@ -1109,6 +1127,12 @@ local function createChristmasGui()
 		toggleBtn = toggleBtn,
 		knob = knob,
 		setFarmToggleVisual = setFarmToggleVisual,
+		autoShootBtn = autoShootBtn,
+		autoShootKnob = autoShootKnob,
+		setAutoShootToggleVisual = setAutoShootToggleVisual,
+		killAllBtn = killAllBtn,
+		killAllKnob = killAllKnob,
+		setKillAllToggleVisual = setKillAllToggleVisual,
 		statusLabel = statusLabel,
 	}
 end
@@ -1500,16 +1524,7 @@ local function pullIntoCoinVisual(character: Model, root: BasePart, coinPart: Ba
 	end
 end
 
-local function stopFarming(reason: string?)
-	farmingEnabled = false
-	farmThread = nil
-	ui.setFarmToggleVisual(false)
-	restoreAutoFarmNoClip()
-	setManualControlsLocked(false)
-	setStatusText(reason or "Status: Stopped")
-end
-
-local function runFountainTeleportLoop()
+runFountainTeleportLoop = function()
 	while farmingEnabled do
 		if fullBagActionActive then
 			task.wait(0.15)
@@ -1634,22 +1649,6 @@ fullBagWatcherThread = task.spawn(function()
 	end
 end)
 
-trackConn(ui.toggleBtn.MouseButton1Click:Connect(function()
-	if farmingEnabled then
-		stopFarming("Status: Stopped by user")
-		return
-	end
-	farmingEnabled = true
-	cycleIndex = 0
-	farmElapsedSec = 0
-	sessionCollected = 0
-	ui.setFarmToggleVisual(true)
-	setManualControlsLocked(true)
-	if not farmThread then
-		farmThread = task.spawn(runFountainTeleportLoop)
-	end
-end))
-
 trackConn(player.CharacterAdded:Connect(function()
 	fountainAnchorCFrame = nil
 	controlsLocked = false
@@ -1665,6 +1664,8 @@ end
 stateHolder.__WinterFountainFarmCleanup = function()
 	farmingEnabled = false
 	fullBagActionActive = false
+	autoShootFullBagEnabled = false
+	killAllWhenFullBagEnabled = false
 	farmThread = nil
 	if fullBagWatcherThread then
 		pcall(task.cancel, fullBagWatcherThread)
@@ -1675,6 +1676,13 @@ stateHolder.__WinterFountainFarmCleanup = function()
 	if stopAdvancedAntiKick then
 		pcall(stopAdvancedAntiKick)
 		stopAdvancedAntiKick = nil
+	end
+	if ui then
+		pcall(function()
+			ui.setFarmToggleVisual(false)
+			ui.setAutoShootToggleVisual(false)
+			ui.setKillAllToggleVisual(false)
+		end)
 	end
 	for _, conn in ipairs(connections) do
 		conn:Disconnect()
