@@ -97,8 +97,8 @@ task.spawn(function()
             if type(bagName) == "string" then State.BagName = bagName end
             if type(count) == "number" then State.BagCount = count end
             if type(max) == "number" then State.BagMax = max end
-            if type(count) == "number" and type(max) == "number" and max <= count then
-                eventFull = true
+            if type(count) == "number" and type(max) == "number" then
+                eventFull = (max <= count)
             end
         end)
         bind(started.OnClientEvent, function(info)
@@ -114,9 +114,21 @@ task.spawn(function()
                 end
             end
         end)
+        -- события смены раунда / карты тоже сбрасывают "мешок полон"
+        for _, nm in ipairs({ "LoadingMap", "RoundStart", "Fade", "RoundEnd" }) do
+            local ev = gp:FindFirstChild(nm)
+            if ev and ev:IsA("RemoteEvent") then
+                bind(ev.OnClientEvent, function()
+                    eventFull = false
+                    State.BagCount = 0
+                    State.BagMax = 0
+                end)
+            end
+        end
         eventHooked = true
     end)
 end)
+bind(LocalPlayer.CharacterAdded, function() eventFull = false end)
 
 -- ===== Баланс в профиле (ReplicatedStorage.Modules.ProfileData) =====
 -- Coins / Gems лежат прямо в ProfileData, остальные валюты - в ProfileData.Materials.Owned[id].
@@ -317,25 +329,54 @@ local function effectiveVisible(gui)
     return true
 end
 
--- Мешок полон:
--- 1) по событию CoinCollected (count >= max), сбрасывается на CoinsStarted
--- 2) запасной вариант: видна иконка FullBagIcon в MainGUI.Game.CoinBags (ищем во всех вложенных
---    фреймах, в т.ч. CoinBags.Container.<Coin/Candy/...>); используется пока не пришёл CoinsStarted
-local function isBagFull()
-    if eventFull then return true end
-    if eventHooked and seenRoundStart then return false end
+-- Читаем GUI мешка: число монет (CurrencyFrame.Icon.Coins) и видна ли иконка FullBagIcon
+local function readGuiBag()
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
     local main = pg and pg:FindFirstChild("MainGUI")
-    local game_ = main and main:FindFirstChild("Game")
-    local bags = game_ and game_:FindFirstChild("CoinBags")
-    if not bags then return false end
+    local g = main and main:FindFirstChild("Game")
+    local bags = g and g:FindFirstChild("CoinBags")
+    if not bags then return nil, false end
+    local count, iconFull = nil, false
     for _, d in ipairs(bags:GetDescendants()) do
         if d.Name == "FullBagIcon" and d:IsA("GuiObject") and effectiveVisible(d)
             and not (d:IsA("ImageLabel") and d.ImageTransparency >= 1) then
-            return true
+            iconFull = true
+        elseif d.Name == "Coins" and d:IsA("TextLabel") and d.Parent and d.Parent.Name == "Icon"
+            and effectiveVisible(d) then
+            local n = tonumber(d.Text)
+            if n and (not count or n > count) then count = n end
         end
     end
+    return count, iconFull
+end
+
+-- Мешок полон. Проверяется регулярно, флаг НЕ залипает:
+-- 1) по событию CoinCollected (count >= max); снимается, когда count < max, на CoinsStarted,
+--    LoadingMap / RoundStart / Fade / RoundEnd и при респавне
+-- 2) контрольная проверка по GUI: если число монет в мешке меньше максимума - мешок не полон
+-- 3) запасной вариант до первого CoinsStarted: иконка FullBagIcon видна И в мешке больше 0 монет
+local function isBagFullRaw()
+    local guiCount, guiIcon = readGuiBag()
+    if eventFull then
+        if State.BagMax > 0 and guiCount and guiCount < State.BagMax then
+            eventFull = false
+            State.BagCount = guiCount
+            return false
+        end
+        return true
+    end
+    if eventHooked and seenRoundStart then return false end
+    if guiIcon and (guiCount or 0) > 0 then return true end
     return false
+end
+
+local bagCacheT, bagCacheV = 0, false
+local function isBagFull()
+    local now = os.clock()
+    if now - bagCacheT < 0.15 then return bagCacheV end
+    bagCacheT = now
+    bagCacheV = isBagFullRaw()
+    return bagCacheV
 end
 
 -- Расстояние от центра HumanoidRootPart до низа стоп
@@ -498,7 +539,7 @@ do
 end
 
 local WIDTH, HEIGHT_MIN = 300, 42
-local HEIGHT_FULL = 558
+local HEIGHT_FULL = 582
 do
     local cam = Workspace.CurrentCamera
     if cam then
@@ -520,6 +561,10 @@ local main = create("Frame", {
     gradient(Color3.fromRGB(118, 16, 36), Color3.fromRGB(44, 6, 14), 90),
 })
 
+-- Плавное появление окна
+local mainScale = create("UIScale", { Scale = 0.88, Parent = main })
+TweenService:Create(mainScale, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+
 -- Шапка
 local header = create("Frame", {
     Name = "Header",
@@ -538,13 +583,25 @@ create("Frame", { -- закрываем нижние скругления шап
 }, { gradient(THEME.hdr1, THEME.hdr2, 0) })
 
 create("TextLabel", {
-    Size = UDim2.new(1, -90, 1, 0),
-    Position = UDim2.fromOffset(14, 0),
+    Size = UDim2.new(1, -90, 0, 18),
+    Position = UDim2.fromOffset(14, 4),
     BackgroundTransparency = 1,
     Text = "COIN AUTOFARM",
     Font = Enum.Font.GothamBold,
     TextSize = 16,
     TextColor3 = Color3.new(1, 1, 1),
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 3,
+    Parent = header,
+})
+create("TextLabel", {
+    Size = UDim2.new(1, -90, 0, 12),
+    Position = UDim2.fromOffset(14, 20),
+    BackgroundTransparency = 1,
+    Text = "Новогодняя версия",
+    Font = Enum.Font.GothamMedium,
+    TextSize = 10,
+    TextColor3 = Color3.fromRGB(255, 225, 170),
     TextXAlignment = Enum.TextXAlignment.Left,
     ZIndex = 3,
     Parent = header,
@@ -568,6 +625,8 @@ local function headerButton(text, xOffset)
 end
 
 local closeBtn = headerButton("X", -8)
+closeBtn.BackgroundColor3 = Color3.fromRGB(255, 110, 120)
+closeBtn.BackgroundTransparency = 0.5
 local minBtn = headerButton("-", -42)
 
 -- Контент
@@ -602,7 +661,7 @@ local function makeCard(order, height)
         BackgroundTransparency = 0.15,
         BorderSizePixel = 0,
         Parent = content,
-    }, { corner(10), stroke(THEME.stroke, 1) })
+    }, { corner(10), stroke(THEME.stroke, 1), gradient(Color3.new(1, 1, 1), Color3.fromRGB(205, 180, 186), 90) })
 end
 
 -- Главный тумблер автофарма
@@ -637,7 +696,7 @@ local farmSwitch = create("Frame", {
     BackgroundColor3 = THEME.off,
     BorderSizePixel = 0,
     Parent = farmCard,
-}, { corner(15) })
+}, { corner(15), create("UIStroke", { Name = "Glow", Color = THEME.green, Thickness = 2, Transparency = 1 }) })
 local farmKnob = create("Frame", {
     AnchorPoint = Vector2.new(0, 0.5),
     Position = UDim2.new(0, 4, 0.5, 0),
@@ -660,6 +719,8 @@ local function renderFarmSwitch(on, animate)
     TweenService:Create(farmKnob, info, {
         Position = on and UDim2.new(0, 34, 0.5, 0) or UDim2.new(0, 4, 0.5, 0),
     }):Play()
+    local glow = farmSwitch:FindFirstChild("Glow")
+    if glow then TweenService:Create(glow, info, { Transparency = on and 0.15 or 1 }):Play() end
     farmSub.Text = on and "Включён" or "Выключен"
     farmSub.TextColor3 = on and THEME.green or THEME.sub
 end
@@ -671,7 +732,7 @@ local statusCard = makeCard(2, 80)
 local function statusRow(index, name)
     local y = 10 + (index - 1) * 22
     create("TextLabel", {
-        Position = UDim2.new(0, 12, 0, y),
+        Position = UDim2.new(0, index == 1 and 26 or 12, 0, y),
         Size = UDim2.new(0.4, 0, 0, 20),
         BackgroundTransparency = 1,
         Text = name,
@@ -694,6 +755,13 @@ local function statusRow(index, name)
     })
 end
 
+local statusDot = create("Frame", {
+    Position = UDim2.new(0, 12, 0, 16),
+    Size = UDim2.fromOffset(8, 8),
+    BackgroundColor3 = THEME.sub,
+    BorderSizePixel = 0,
+    Parent = statusCard,
+}, { corner(4) })
 local statusLabel = statusRow(1, "Статус")
 local targetLabel = statusRow(2, "До монеты")
 local collectedLabel = statusRow(3, "Собрано")
@@ -701,7 +769,10 @@ local collectedLabel = statusRow(3, "Собрано")
 local function setStatus(text, color)
     if statusLabel.Text ~= text then statusLabel.Text = text end
     local c = color or THEME.text
-    if statusLabel.TextColor3 ~= c then statusLabel.TextColor3 = c end
+    if statusLabel.TextColor3 ~= c then
+        statusLabel.TextColor3 = c
+        statusDot.BackgroundColor3 = c
+    end
 end
 
 local function setTargetText(text)
@@ -932,7 +1003,7 @@ end)
 -- НОВОГОДНИЙ СЧЁТЧИК БАЛАНСА
 --------------------------------------------------------------------
 do
-    local W, H = 276, 114
+    local W, H = 276, 138
     local GOLD = Color3.fromRGB(255, 215, 120)
     local WHITE = Color3.new(1, 1, 1)
 
@@ -1009,76 +1080,131 @@ do
 
     -- заголовок
     create("TextLabel", {
-        Position = UDim2.new(0, 0, 0, 22),
-        Size = UDim2.new(1, 0, 0, 14),
+        Position = UDim2.new(0, 78, 0, 22),
+        Size = UDim2.new(1, -92, 0, 14),
         BackgroundTransparency = 1,
         Text = "С НОВЫМ ГОДОМ!",
         Font = Enum.Font.GothamBold,
         TextSize = 11,
         TextColor3 = GOLD,
+        TextXAlignment = Enum.TextXAlignment.Left,
         ZIndex = 4,
         Parent = frame,
     })
 
-    -- монета в новогодней шапке
+    -- монета: настоящий CoinVisual из игры (ViewportFrame). Пока модели нет - рисованная монета.
     local coin = create("Frame", {
-        Position = UDim2.fromOffset(16, 40),
-        Size = UDim2.fromOffset(36, 36),
+        Position = UDim2.fromOffset(14, 40),
+        Size = UDim2.fromOffset(54, 54),
         BackgroundColor3 = WHITE,
         BorderSizePixel = 0,
         ZIndex = 4,
         Parent = frame,
     }, {
-        corner(18),
+        corner(27),
         stroke(Color3.fromRGB(255, 248, 200), 2),
         gradient(Color3.fromRGB(255, 238, 150), Color3.fromRGB(228, 165, 40), 90),
     })
-    create("TextLabel", {
+    local coinLetter = create("TextLabel", {
         Size = UDim2.fromScale(1, 1),
         BackgroundTransparency = 1,
         Text = "C",
         Font = Enum.Font.GothamBold,
-        TextSize = 18,
+        TextSize = 26,
         TextColor3 = Color3.fromRGB(150, 95, 10),
         ZIndex = 5,
         Parent = coin,
     })
-    -- шапка Санты
+    local viewport = create("ViewportFrame", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Ambient = Color3.fromRGB(185, 185, 185),
+        LightColor = Color3.fromRGB(255, 255, 255),
+        LightDirection = Vector3.new(-1, -1, -0.6),
+        Visible = false,
+        ZIndex = 5,
+        Parent = coin,
+    }, { corner(27) })
+    local vpCam = create("Camera", { FieldOfView = 35, Parent = viewport })
+    viewport.CurrentCamera = vpCam
+    local vpCoin, vpBase, lastVpTry = nil, CFrame.new(), 0
+
+    -- берём реальный CoinVisual с карты (по тегу), клонируем во ViewportFrame и крутим
+    local function tryLoadCoinVisual()
+        local src
+        for _, d in ipairs(CollectionService:GetTagged(CFG.CoinVisualName)) do
+            if d:IsA("BasePart") and d:IsDescendantOf(Workspace)
+                and not d:GetAttribute("Collected") and not d:GetAttribute("Delete") then
+                src = d
+                break
+            end
+        end
+        if not src then return end
+        local ok, clone = pcall(function() return src:Clone() end)
+        if not ok or not clone then return end
+        for _, d in ipairs(clone:GetDescendants()) do
+            if d:IsA("BaseScript") or d:IsA("Sound") then
+                d:Destroy()
+            elseif d:IsA("BasePart") or d:IsA("Decal") or d:IsA("Texture") then
+                d.Transparency = 0
+            end
+        end
+        clone.Transparency = 0
+        clone.Anchored = true
+        clone.CanCollide = false
+        vpBase = src.CFrame.Rotation
+        clone.CFrame = CFrame.new(0, 0, 0) * vpBase
+        clone.Parent = viewport
+
+        local size = clone.Size
+        local maxDim = math.max(size.X, size.Y, size.Z, 0.1)
+        local dist = maxDim * 1.8
+        vpCam.CFrame = CFrame.lookAt(Vector3.new(0, maxDim * 0.18, dist), Vector3.zero)
+        vpCoin = clone
+
+        viewport.Visible = true
+        coin.BackgroundTransparency = 1
+        coinLetter.Visible = false
+        local ring = coin:FindFirstChildOfClass("UIStroke")
+        if ring then ring.Transparency = 0.45 end
+    end
+
+    -- шапка Санты поверх монеты
     create("Frame", {
         AnchorPoint = Vector2.new(0.5, 1),
-        Position = UDim2.new(0.5, 3, 0, 9),
-        Size = UDim2.fromOffset(26, 15),
+        Position = UDim2.new(0.5, 4, 0, 13),
+        Size = UDim2.fromOffset(38, 22),
         Rotation = -12,
         BackgroundColor3 = Color3.fromRGB(225, 40, 55),
         BorderSizePixel = 0,
-        ZIndex = 6,
+        ZIndex = 7,
         Parent = coin,
-    }, { corner(8) })
+    }, { corner(11) })
     create("Frame", {
         AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, 0, 0, 8),
-        Size = UDim2.fromOffset(34, 7),
+        Position = UDim2.new(0.5, 0, 0, 12),
+        Size = UDim2.fromOffset(50, 10),
         Rotation = -12,
         BackgroundColor3 = WHITE,
         BorderSizePixel = 0,
-        ZIndex = 7,
-        Parent = coin,
-    }, { corner(4) })
-    create("Frame", {
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, -12, 0, -5),
-        Size = UDim2.fromOffset(9, 9),
-        BackgroundColor3 = WHITE,
-        BorderSizePixel = 0,
-        ZIndex = 7,
+        ZIndex = 8,
         Parent = coin,
     }, { corner(5) })
+    create("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, -18, 0, -7),
+        Size = UDim2.fromOffset(13, 13),
+        BackgroundColor3 = WHITE,
+        BorderSizePixel = 0,
+        ZIndex = 8,
+        Parent = coin,
+    }, { corner(7) })
 
     -- число
     local numLabel = create("TextLabel", {
         AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 64, 0, 58),
-        Size = UDim2.new(1, -78, 0, 36),
+        Position = UDim2.new(0, 78, 0, 58),
+        Size = UDim2.new(1, -92, 0, 36),
         BackgroundTransparency = 1,
         Text = "0",
         RichText = true,
@@ -1093,8 +1219,8 @@ do
 
     -- полоска прогресса в виде леденца
     local track = create("Frame", {
-        Position = UDim2.new(0, 14, 0, 82),
-        Size = UDim2.new(1, -28, 0, 10),
+        Position = UDim2.new(0, 78, 0, 82),
+        Size = UDim2.new(1, -92, 0, 10),
         BackgroundColor3 = Color3.fromRGB(44, 8, 16),
         BorderSizePixel = 0,
         ZIndex = 4,
@@ -1118,39 +1244,58 @@ do
         end
     end
     create("Frame", {
-        Size = UDim2.fromOffset(W - 28, 10),
+        Size = UDim2.fromOffset(W - 92, 10),
         BackgroundColor3 = WHITE,
         BorderSizePixel = 0,
         ZIndex = 5,
         Parent = fill,
     }, { create("UIGradient", { Color = ColorSequence.new(stripes), Rotation = 45 }) })
 
-    -- подписи внизу
-    local function footer(xScale, xOff, align)
-        return create("TextLabel", {
-            Position = UDim2.new(xScale, xOff, 0, 95),
-            Size = UDim2.new(0.5, -14, 0, 14),
-            BackgroundTransparency = 1,
-            Text = "",
-            Font = Enum.Font.GothamMedium,
-            TextSize = 10,
-            TextColor3 = Color3.fromRGB(255, 205, 210),
-            TextXAlignment = align,
-            ZIndex = 4,
-            Parent = frame,
-        })
-    end
-    local nameLabel = footer(0, 14, Enum.TextXAlignment.Left)
-    local totalLabel = footer(0.5, 0, Enum.TextXAlignment.Right)
-    local bagLabel = create("TextLabel", {
-        AnchorPoint = Vector2.new(1, 0),
-        Position = UDim2.new(1, -14, 0, 42),
-        Size = UDim2.fromOffset(80, 14),
+    -- сумма в профиле: крупная панель
+    local walletPanel = create("Frame", {
+        Position = UDim2.new(0, 14, 0, 102),
+        Size = UDim2.new(1, -28, 0, 30),
+        BackgroundColor3 = Color3.fromRGB(44, 8, 16),
+        BackgroundTransparency = 0.15,
+        BorderSizePixel = 0,
+        ZIndex = 4,
+        Parent = frame,
+    }, { corner(10), stroke(GOLD, 1.5) })
+    local bagLabel = create("TextLabel", { -- подпись: "Профиль · Монеты"
+        Position = UDim2.new(0, 10, 0, 0),
+        Size = UDim2.new(0.5, -10, 1, 0),
         BackgroundTransparency = 1,
-        Text = "Монеты",
+        Text = "Профиль",
         Font = Enum.Font.GothamBold,
-        TextSize = 11,
+        TextSize = 12,
+        TextScaled = true,
+        TextColor3 = Color3.fromRGB(255, 205, 210),
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 5,
+        Parent = walletPanel,
+    }, { create("UITextSizeConstraint", { MaxTextSize = 12 }) })
+    local nameLabel = create("TextLabel", { -- сумма в профиле
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -10, 0.5, 0),
+        Size = UDim2.new(0.55, 0, 1, -4),
+        BackgroundTransparency = 1,
+        Text = "-",
+        Font = Enum.Font.GothamBold,
+        TextSize = 22,
+        TextScaled = true,
         TextColor3 = GOLD,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        ZIndex = 5,
+        Parent = walletPanel,
+    }, { create("UITextSizeConstraint", { MaxTextSize = 22 }) })
+    local totalLabel = create("TextLabel", { -- "Всего: N" / "Мешок полон!"
+        Position = UDim2.new(0, 78, 0, 22),
+        Size = UDim2.new(1, -92, 0, 14),
+        BackgroundTransparency = 1,
+        Text = "",
+        Font = Enum.Font.GothamMedium,
+        TextSize = 11,
+        TextColor3 = Color3.fromRGB(255, 205, 210),
         TextXAlignment = Enum.TextXAlignment.Right,
         ZIndex = 4,
         Parent = frame,
@@ -1166,12 +1311,23 @@ do
     local BAG_NAMES = { Coin = "Монеты", Candy = "Конфеты", BeachBall = "Мячи" }
 
     -- анимация и обновление значений
-    local t = 0
+    local t, acc = 0, 0
     local lastC, lastM, lastName, lastTotalText = -1, -1, nil, nil
     local lastWallet = false
+    local walletT, walletVal = 0, nil
     bind(RunService.Heartbeat, function(dt)
         if not content.Visible or not gui.Enabled then return end
+        acc += dt
+        if acc < 1 / 30 then return end
+        dt, acc = acc, 0
         t += dt
+
+        if vpCoin then
+            vpCoin.CFrame = CFrame.new(0, 0, 0) * vpBase * CFrame.Angles(0, t * 2.2, 0)
+        elseif t - lastVpTry > 1.5 then
+            lastVpTry = t
+            tryLoadCoinVisual()
+        end
 
         for _, fl in ipairs(flakes) do
             fl.y += fl.sp * dt
@@ -1215,12 +1371,17 @@ do
         local name = BAG_NAMES[State.BagName] or (State.BagName ~= "" and State.BagName) or "Монеты"
         if name ~= lastName then
             lastName = name
-            bagLabel.Text = name
+            bagLabel.Text = "Профиль · " .. name
         end
-        local wallet = getWallet() -- баланс в профиле
+        local nowc = os.clock()
+        if nowc - walletT > 0.5 then
+            walletT = nowc
+            walletVal = getWallet() -- баланс в профиле
+        end
+        local wallet = walletVal
         if wallet ~= lastWallet then
             lastWallet = wallet
-            nameLabel.Text = wallet and ("Профиль: " .. commafy(wallet)) or "Профиль: -"
+            nameLabel.Text = wallet and commafy(wallet) or "-"
         end
         local totalText = full and "Мешок полон!" or ("Всего: " .. State.Collected)
         if totalText ~= lastTotalText then
@@ -1274,9 +1435,12 @@ do
         }, { corner(3) }))
     end
 
-    local t = 0
+    local t, acc = 0, 0
     bind(RunService.Heartbeat, function(dt)
-        if not gui.Enabled then return end
+        if not gui.Enabled or not content.Visible then return end
+        acc += dt
+        if acc < 1 / 30 then return end
+        dt, acc = acc, 0
         t += dt
         local h = main.AbsoluteSize.Y
         for _, fl in ipairs(flakes) do
@@ -1290,6 +1454,7 @@ do
         for i, b in ipairs(bulbs) do
             b.BackgroundTransparency = 0.55 * (0.5 + 0.5 * math.sin(t * 3.2 + i * 1.1))
         end
+        statusDot.BackgroundTransparency = State.Enabled and (0.45 * (0.5 + 0.5 * math.sin(t * 5))) or 0.25
     end)
 end
 
@@ -1356,16 +1521,21 @@ end)
 --------------------------------------------------------------------
 -- НОКЛИП
 --------------------------------------------------------------------
+local ncParts, ncChar, ncT = {}, nil, 0
 bind(RunService.Stepped, function()
-    if State.Enabled and State.Flying then
-        local char = LocalPlayer.Character
-        if char then
-            for _, p in ipairs(char:GetDescendants()) do
-                if p:IsA("BasePart") and p.CanCollide then
-                    p.CanCollide = false
-                end
-            end
+    if not (State.Enabled and State.Flying) then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local now = os.clock()
+    if char ~= ncChar or now - ncT > 0.5 then
+        ncChar, ncT = char, now
+        ncParts = {}
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then table.insert(ncParts, p) end
         end
+    end
+    for _, p in ipairs(ncParts) do
+        if p.Parent and p.CanCollide then p.CanCollide = false end
     end
 end)
 
@@ -1377,7 +1547,10 @@ do
     local SHOOT = {
         ShotCooldown = 0.65,
         TapDebounce = 0.14,
-        MaxLeadTime = 0.35,
+        MaxLeadTime = 0.5,
+        PingLeadScale = 1.0, -- упреждение на пинг (сервер видит цель дальше, чем мы)
+        InterpDelay = 0.07,  -- задержка интерполяции чужих персонажей
+        AimMargin = 0.18,    -- целимся ближе к центру части тела
         MinLeadTime = 0.015,
         BulletSpeed = 1200,
         MaxShotDistance = 350,
@@ -1644,7 +1817,9 @@ do
         local accel = (st and st.accel) or Vector3.zero
         local speed = math.max(50, SHOOT.BulletSpeed)
         local rel = part.Position - orig
-        local t = math.clamp(rel.Magnitude / speed, SHOOT.MinLeadTime, SHOOT.MaxLeadTime)
+        local okPing, ping = pcall(function() return LocalPlayer:GetNetworkPing() end)
+        local pingLead = (okPing and type(ping) == "number") and ping * SHOOT.PingLeadScale or 0.06
+        local t = math.clamp(rel.Magnitude / speed + pingLead + SHOOT.InterpDelay, SHOOT.MinLeadTime, SHOOT.MaxLeadTime)
 
         local dx = vel.X * t + 0.5 * accel.X * SHOOT.HorizontalAccelBlend * t * t
         local dz = vel.Z * t + 0.5 * accel.Z * SHOOT.HorizontalAccelBlend * t * t
@@ -1704,7 +1879,7 @@ do
 
         for _, part in ipairs(getBodyParts(mc)) do
             local pred = predictPartPos(part, mc, hum, st, orig, excl)
-            local tgt = clampInside(part, pred, 0.38)
+            local tgt = clampInside(part, pred, SHOOT.AimMargin)
             if not pointBlocked(tgt, mc, excl) and pathClear(orig, tgt, mc, excl) then
                 return orig, tgt
             end
@@ -1952,15 +2127,18 @@ do
 end
 
 --------------------------------------------------------------------
--- AUTO GRAB GUN: подбирает упавший пистолет (GunDrop) и возвращает на место
+-- AUTO GRAB GUN: подбирает упавший пистолет (GunDrop), только если у нас есть роль и мы живы.
+-- Без ragdoll: на время телепорта блокируем состояния Ragdoll / FallingDown / Physics, гасим скорость.
 --------------------------------------------------------------------
 do
     local GRAB = {
-        ScanInterval = 0.07,
+        ScanInterval = 0.1,
+        FullScanEvery = 3,   -- полный поиск по карте не чаще, чем раз в N секунд
         Cooldown = 0.30,
         MaxAttempts = 5,
         ReturnDelay = 0.015,
         Offset = CFrame.new(0, 0.5, 0),
+        NoRagdollHold = 0.4,
     }
 
     local function getChar() return LocalPlayer.Character end
@@ -1971,7 +2149,8 @@ do
 
     local roundData = {}
     local dropAttempts = setmetatable({}, { __mode = "k" })
-    local grabbing, lastGrabT = false, 0
+    local drops = {} -- кэш найденных GunDrop (раньше карта сканировалась каждые 0.07с - это лагало)
+    local grabbing, lastGrabT, nextFullScan = false, 0, 0
 
     local function isDead(e)
         return type(e) == "table" and (e.Dead == true or e.IsDead == true or e.Eliminated == true)
@@ -1985,15 +2164,20 @@ do
             or c:FindFirstChild("UpperTorso") or c:FindFirstChild("Torso")) ~= nil
     end
 
+    -- роль есть (не пустая, не spectator/lobby) и мы отмечены как живые
     local function activeRoleAlive()
         if not aliveChar(getChar()) then return false end
+        local role, dead
         local e = roundData[LocalPlayer.Name]
-        if type(e) ~= "table" or isDead(e) then return true end
-        if type(e.Role) == "string" then
-            local tr = string.match(string.lower(e.Role), "^%s*(.-)%s*$")
-            return tr ~= "spectator" and tr ~= "lobby"
+        if type(e) == "table" then
+            role = type(e.Role) == "string" and e.Role or ""
+            dead = isDead(e)
+        else
+            role, dead = getMyRoleAndDead()
         end
-        return true
+        if dead or role == "" then return false end
+        local tr = string.match(string.lower(role), "^%s*(.-)%s*$")
+        return tr ~= "" and tr ~= "spectator" and tr ~= "lobby" and tr ~= "none"
     end
 
     local function upsertEntry(keyOrPlr, data)
@@ -2080,7 +2264,7 @@ do
         return true
     end
 
-    local function findDrop()
+    local function findDrop() -- тяжёлый полный поиск: вызывается редко
         for _, ch in ipairs(Workspace:GetChildren()) do
             if ch:IsA("Model") or ch:IsA("Folder") then
                 local d = ch:FindFirstChild("GunDrop")
@@ -2093,17 +2277,44 @@ do
         return nil
     end
 
+    local function firstKnownDrop()
+        for d in pairs(drops) do
+            if d.Parent and isMapDrop(d) then return d end
+            drops[d] = nil
+        end
+        return nil
+    end
+
+    local PROTECT_STATES = {
+        Enum.HumanoidStateType.Ragdoll,
+        Enum.HumanoidStateType.FallingDown,
+        Enum.HumanoidStateType.Physics,
+    }
+
     local function grabDrop(drop)
         if grabbing or not drop or not drop.Parent or not activeRoleAlive() or hasGun() then return end
         local root = getRootPart()
-        if not root then return end
+        local hum = getChar() and getChar():FindFirstChildOfClass("Humanoid")
+        if not root or not hum then return end
         local att = dropAttempts[drop] or 0
         if att >= GRAB.MaxAttempts or (os.clock() - lastGrabT) < GRAB.Cooldown then return end
         grabbing = true
         lastGrabT = os.clock()
         dropAttempts[drop] = att + 1
 
-        local savedCF, savedLV, savedAV = root.CFrame, root.AssemblyLinearVelocity, root.AssemblyAngularVelocity
+        -- защита от ragdoll: запрещаем опасные состояния на время телепорта и ещё чуть-чуть после
+        local prevEnabled = {}
+        for _, st in ipairs(PROTECT_STATES) do
+            local ok, v = pcall(function() return hum:GetStateEnabled(st) end)
+            prevEnabled[st] = ok and v or true
+            pcall(function() hum:SetStateEnabled(st, false) end)
+        end
+        pcall(function()
+            hum.PlatformStand = false
+            hum.Sit = false
+        end)
+
+        local savedCF = root.CFrame
         pcall(function()
             root.AssemblyLinearVelocity = Vector3.zero
             root.AssemblyAngularVelocity = Vector3.zero
@@ -2120,16 +2331,41 @@ do
         if r2 then
             r2.CFrame = savedCF
             pcall(function()
-                r2.AssemblyLinearVelocity = savedLV
-                r2.AssemblyAngularVelocity = savedAV
+                -- скорость НЕ восстанавливаем (падение с прежней скоростью вызывает ragdoll) - обнуляем
+                r2.AssemblyLinearVelocity = Vector3.zero
+                r2.AssemblyAngularVelocity = Vector3.zero
+                r2.Anchored = true -- на мгновение закрепляем, чтобы физика не дёрнула персонажа
+            end)
+            task.delay(0.12, function()
+                if r2.Parent then
+                    r2.Anchored = false
+                    r2.AssemblyLinearVelocity = Vector3.zero
+                    r2.AssemblyAngularVelocity = Vector3.zero
+                end
             end)
         end
+        pcall(function()
+            local st = hum:GetState()
+            if st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.FallingDown
+                or st == Enum.HumanoidStateType.Physics then
+                hum:ChangeState(Enum.HumanoidStateType.Running)
+            end
+        end)
+
+        task.delay(GRAB.NoRagdollHold, function()
+            for st, v in pairs(prevEnabled) do
+                pcall(function() hum:SetStateEnabled(st, v) end)
+            end
+        end)
         grabbing = false
     end
 
     bind(Workspace.DescendantAdded, function(d)
-        if State.AutoGrab and isMapDrop(d) then
-            task.defer(function() grabDrop(d) end)
+        if d.Name == "GunDrop" and d:IsA("BasePart") then
+            drops[d] = true
+            if State.AutoGrab and isMapDrop(d) then
+                task.defer(function() grabDrop(d) end)
+            end
         end
     end)
 
@@ -2137,7 +2373,12 @@ do
         while gui and gui.Parent do
             task.wait(GRAB.ScanInterval)
             if State.AutoGrab and not grabbing and not hasGun() and activeRoleAlive() then
-                local d = findDrop()
+                local d = firstKnownDrop()
+                if not d and os.clock() >= nextFullScan then
+                    nextFullScan = os.clock() + GRAB.FullScanEvery
+                    d = findDrop()
+                    if d then drops[d] = true end
+                end
                 if d then grabDrop(d) end
             end
         end
@@ -2487,162 +2728,4 @@ end
 
 --------------------------------------------------------------------
 -- ГЛАВНЫЙ ЦИКЛ ФАРМА
---------------------------------------------------------------------
-local lastUi, nextRepick, lastBagCheck, lastResetAt = 0, 0, 0, 0
-local bagFull = false
-
-bind(RunService.Heartbeat, function(dt)
-    if not State.Enabled then return end
-    dt = math.min(dt, 0.1)
-    local now = os.clock()
-
-    local root, hum = getRoot()
-    if not root or not hum or hum.Health <= 0 then
-        State.Target = nil
-        arrivedAt = nil
-        endFlight()
-        setStatus("Жду персонажа...", THEME.yellow)
-        setTargetText("—")
-        return
-    end
-
-    -- фарм только когда у нас есть роль в раунде и мы живы
-    if State.RoundOnly then
-        local ok, info = canFarmThisRound()
-        if not ok then
-            endFlight()
-            State.Target = nil
-            arrivedAt = nil
-            setStatus(info, THEME.yellow)
-            setTargetText("—")
-            return
-        end
-    end
-
-    -- мешок полон?
-    if now - lastBagCheck > 0.25 then
-        lastBagCheck = now
-        bagFull = isBagFull()
-    end
-    -- мешок полон: фарм всегда останавливается сам (встроенная функция)
-    if bagFull then
-        setEnabled(false)
-        setStatus("Мешок полон - фарм остановлен", THEME.red)
-        return
-    end
-
-    local char = LocalPlayer.Character
-
-    -- стопы должны входить в монету: считаем позицию по низу стоп
-    local offset = getFeetOffset(char, root, hum)
-    local pos = root.Position
-    local feetPos = pos - Vector3.new(0, offset, 0)
-    local t = State.Target
-
-    if t then
-        local gone = not t.Parent or not t:IsDescendantOf(Workspace)
-        local taken = t:GetAttribute("Collected") or t:GetAttribute("Delete")
-        if gone or taken then
-            -- монета собрана (счётчик ведут события игры; без них считаем по близости)
-            if not eventHooked and State.LastPos and (feetPos - State.LastPos).Magnitude < 5 then
-                State.Collected += 1
-            end
-            t = nil
-            arrivedAt = nil
-        elseif ignore[t] and ignore[t] > now then
-            t = nil
-        end
-    end
-
-    -- летим к дальней, но рядом появилась ближняя -> переключаемся
-    if t and not State.TargetNear and now >= nextRepick then
-        nextRepick = now + 0.3
-        local better, _, near = pickTarget(feetPos)
-        if better and near and better ~= t then
-            t = better
-            State.TargetNear = true
-            arrivedAt = nil
-        end
-    end
-
-    if not t then
-        local _d, near
-        t, _d, near = pickTarget(feetPos)
-        State.TargetNear = near or false
-        arrivedAt = nil
-    end
-
-    State.Target = t
-
-    if not t then
-        State.LastPos = nil
-        endFlight() -- летать не к чему: возвращаем управление
-        setStatus("Монет нет - жду", THEME.yellow)
-        setTargetText("—")
-        return
-    end
-
-    local targetPos = getPos(t)
-    if not targetPos then
-        ignore[t] = now + CFG.IgnoreTime
-        State.Target = nil
-        return
-    end
-    State.LastPos = targetPos
-
-    -- полёт реально начался: управление выкл., анимации выкл., ноклип вкл.
-    if not State.Flying then beginFlight(root, hum) end
-    hum.PlatformStand = true
-    root.AssemblyLinearVelocity = Vector3.zero
-    root.AssemblyAngularVelocity = Vector3.zero
-    lockChar(root, hum)
-    applyNoAnim(char, hum)
-
-    -- движение
-    local aimPos = targetPos + Vector3.new(0, offset, 0) -- стопы в центре монеты
-    local delta = aimPos - pos
-    local dist = delta.Magnitude
-    local step = State.Speed * dt
-    local newPos
-    if dist <= step or dist <= CFG.ReachDistance then
-        newPos = aimPos
-    else
-        newPos = pos + delta.Unit * step
-    end
-
-    -- поворот лицом к монете (только по горизонтали, чтобы не кувыркаться)
-    local lookAt = Vector3.new(targetPos.X, newPos.Y, targetPos.Z)
-    local curRot = root.CFrame.Rotation
-    if (lookAt - newPos).Magnitude > 0.1 then
-        local wanted = CFrame.lookAt(newPos, lookAt).Rotation
-        curRot = curRot:Lerp(wanted, math.min(1, dt * 14))
-    end
-    root.CFrame = CFrame.new(newPos) * curRot
-    if lockGyro then lockGyro.CFrame = curRot end
-
-    -- мы на монете: ждём подбор, при необходимости помогаем касанием
-    if dist <= CFG.ReachDistance then
-        if not arrivedAt then
-            arrivedAt = now
-            tryTouch(t, root)
-        elseif now - arrivedAt > 0.6 then
-            ignore[t] = now + CFG.IgnoreTime
-            State.Target = nil
-            arrivedAt = nil
-        end
-    else
-        arrivedAt = nil
-    end
-
-    -- обновление интерфейса (10 раз в секунду)
-    if State.TargetNear then
-        setStatus("Собираю ближние", THEME.green)
-    else
-        setStatus("Лечу к дальней", THEME.gold)
-    end
-    if now - lastUi > 0.1 then
-        lastUi = now
-        setTargetText(string.format("%.1f ст.", dist))
-        collectedLabel.Text = tostring(State.Collected)
-    end
-end)
+--------------------------------------------------------
