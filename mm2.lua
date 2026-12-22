@@ -74,13 +74,11 @@ local CONFIG = {
 	TargetCoins = 100000,
 	GingersprayImage = "rbxassetid://11314183959",
 	FallbackSnowTokenIcon = "rbxassetid://11314183959",
-	UndergroundSurfaceMargin = 0.45,
 }
 
 local State = {
 	farmSpeed = CONFIG.FarmSpeedDefault,
 	autoFarmEnabled = false,
-	undergroundFarmEnabled = false,
 	autoGrabGunEnabled = false,
 	avoidMurdererEnabled = true,
 	fullBagActionActive = false,
@@ -197,8 +195,8 @@ local SIDEBAR_W = 88
 
 local Window = Instance.new("Frame")
 Window.Name = "Window"
-Window.Size = UDim2.new(0, 524 + SIDEBAR_W, 0, 516)
-Window.Position = UDim2.new(0.5, -(524 + SIDEBAR_W) // 2, 0.10, 0)
+Window.Size = UDim2.new(0, 524 + SIDEBAR_W, 0, 478)
+Window.Position = UDim2.new(0.5, -(524 + SIDEBAR_W) // 2, 0.12, 0)
 Window.BackgroundColor3 = Color3.fromRGB(154, 192, 222)
 Window.BackgroundTransparency = 0.12
 Window.BorderSizePixel = 0
@@ -508,7 +506,7 @@ end
 local FarmPanel = Instance.new("Frame")
 FarmPanel.Name = "AutoFarmPanel"
 FarmPanel.Position = UDim2.new(0, 12, 0, 168)
-FarmPanel.Size = UDim2.new(1, -(RIGHT_PANEL_W + 24), 0, 336)
+FarmPanel.Size = UDim2.new(1, -(RIGHT_PANEL_W + 24), 0, 298)
 FarmPanel.BackgroundColor3 = Color3.fromRGB(108, 142, 174)
 FarmPanel.BackgroundTransparency = 0.15
 FarmPanel.BorderSizePixel = 0
@@ -651,10 +649,9 @@ local function createSwitchRow(name: string, yPos: number, text: string)
 	return lbl, sw, knob
 end
 
-local UndergroundLabel, UndergroundSwitch, UndergroundKnob = createSwitchRow("UndergroundFarm", 180, "Underground Farm")
-local AutoGrabLabel, AutoGrabSwitch, AutoGrabKnob = createSwitchRow("AutoGrabGun", 218, "Auto Grab Gun")
-local ShootLabel, ShootSwitch, ShootKnob = createSwitchRow("ShootMurderer", 256, "Shoot Murderer (bag full)")
-local KillAllLabel, KillAllSwitch, KillAllKnob = createSwitchRow("KillAll", 294, "Kill All (bag full)")
+local AutoGrabLabel, AutoGrabSwitch, AutoGrabKnob = createSwitchRow("AutoGrabGun", 180, "Auto Grab Gun")
+local ShootLabel, ShootSwitch, ShootKnob = createSwitchRow("ShootMurderer", 218, "Shoot Murderer (bag full)")
+local KillAllLabel, KillAllSwitch, KillAllKnob = createSwitchRow("KillAll", 256, "Kill All (bag full)")
 
 -- === Правый блок ===
 local ShowcasePanel = Instance.new("Frame")
@@ -755,7 +752,7 @@ PillStroke.Thickness = 2
 PillStroke.Parent = MiniPill
 
 local function applyFontToAll(src: TextLabel)
-	for _, lbl in ipairs({ TitleLabel, ToggleFarmBtn, AvoidMurdererBtn, SpeedHeader, StatusLabel, BagCaption, ShowcaseTitle, GoalText, UndergroundLabel, AutoGrabLabel, ShootLabel, KillAllLabel, FarmTabBtn }) do
+	for _, lbl in ipairs({ TitleLabel, ToggleFarmBtn, AvoidMurdererBtn, SpeedHeader, StatusLabel, BagCaption, ShowcaseTitle, GoalText, AutoGrabLabel, ShootLabel, KillAllLabel, FarmTabBtn }) do
 		ApplyMM2Font(lbl, src)
 	end
 	if not OrigCoinsLabel then ApplyMM2Font(BagCountLabel, src) end
@@ -805,9 +802,12 @@ local function UpdateCurrencyIcons()
 		GoalTokenIcon.Image = img
 	elseif State.OrigBagIconImage ~= "" then
 		State.resolvedSnowTokenImg = State.OrigBagIconImage
+		if TokenIconImage then TokenIconImage.Image = State.OrigBagIconImage end
 		BagSnowIcon.Image = State.OrigBagIconImage
 		GoalTokenIcon.Image = State.OrigBagIconImage
 	else
+		if TokenIconImage then TokenIconImage.Image = CONFIG.FallbackSnowTokenIcon end
+		BagSnowIcon.Image = CONFIG.FallbackSnowTokenIcon
 		GoalTokenIcon.Image = CONFIG.FallbackSnowTokenIcon
 	end
 end
@@ -823,7 +823,10 @@ local function getProfileCoinsCount(): number
 		end
 	end
 	local owned = ProfileData and ProfileData.Materials and ProfileData.Materials.Owned and ProfileData.Materials.Owned[CurrencyName]
-	return math.max(0, tonumber(owned) or 0)
+	local num = tonumber(owned)
+	if num then return math.max(0, num) end
+	local attr = player:GetAttribute(CurrencyName) or player:GetAttribute("SnowTokens")
+	return math.max(0, tonumber(attr) or 0)
 end
 
 local function showCoinToast(delta: number)
@@ -888,10 +891,11 @@ local function showCoinToast(delta: number)
 end
 
 local function UpdateCurrencyLabels()
-	local owned = (ProfileData and ProfileData.Materials and ProfileData.Materials.Owned and ProfileData.Materials.Owned[CurrencyName]) or 0
+	local owned = ProfileData and ProfileData.Materials and ProfileData.Materials.Owned and ProfileData.Materials.Owned[CurrencyName]
+	local count = (tonumber(owned) ~= nil) and math.max(0, tonumber(owned) or 0) or getProfileCoinsCount()
 	if BalanceLabel and BalanceLabel.Parent then
-		local ok, formatted = pcall(function() return ItemService and ItemService:CommaNumber(owned) end)
-		BalanceLabel.Text = (ok and formatted ~= nil) and tostring(formatted) or tostring(owned)
+		local ok, formatted = pcall(function() return ItemService and ItemService:CommaNumber(count) end)
+		BalanceLabel.Text = (ok and formatted ~= nil) and tostring(formatted) or tostring(count)
 	end
 	local profileCoins = math.floor(getProfileCoinsCount())
 	GoalText.Text = ("%d/%d"):format(CONFIG.TargetCoins, profileCoins)
@@ -913,11 +917,12 @@ local function SetBagCount(amount, maxAmount)
 	State.currentBagCoins = math.max(0, tonumber(amount) or 0)
 	if State.bagMax and State.bagMax > 0 then
 		BagCountLabel.Text = tostring(State.currentBagCoins) .. "/" .. tostring(State.bagMax)
+		if State.currentBagCoins < State.bagMax then
+			State.fullBagActionActive = false
+			if BagCaption.Text == "FULL!" then BagCaption.Text = "Bag" end
+		end
 	else
 		BagCountLabel.Text = tostring(State.currentBagCoins)
-	end
-	if State.bagMax and State.bagMax > 0 and State.currentBagCoins < State.bagMax and BagCaption.Text == "FULL!" then
-		BagCaption.Text = "Bag"
 	end
 end
 
@@ -1023,9 +1028,13 @@ local function clearFlightStabilizers(char: Model?)
 	if Flight.alignAttachment then pcall(function() Flight.alignAttachment:Destroy() end); Flight.alignAttachment = nil end
 	local c = char or player.Character
 	local hum = c and c:FindFirstChildOfClass("Humanoid")
-	if hum and Flight.savedPlatformStand ~= nil then
-		pcall(function() hum.PlatformStand = Flight.savedPlatformStand end)
-		Flight.savedPlatformStand = nil
+	if hum then
+		if Flight.savedPlatformStand ~= nil then
+			pcall(function() hum.PlatformStand = Flight.savedPlatformStand end)
+			Flight.savedPlatformStand = nil
+		else
+			pcall(function() hum.PlatformStand = false end)
+		end
 	end
 end
 
@@ -1298,14 +1307,13 @@ local function evaluateLiveRoundSnapshot(): (boolean, string, string)
 		end
 	end
 	local canFarm = (not isDead) and (myRole ~= "") and (not CONFIG.StrictRoundCheck or roundGoing)
-	local modePrefix = State.undergroundFarmEnabled and "Underground Farming" or "Farming"
 	local reason = isLobbyOrWaitingGui() and "Status: Waiting for round — idle"
 		or isDead and "Status: You are DEAD — waiting"
 		or (myRole == "" and "Status: No role assigned — waiting")
 		or (CONFIG.StrictRoundCheck and not roundGoing and "Status: Round not active — waiting")
 		or (not containerAlive and "Status: Waiting CoinContainer...")
-		or ("Status: %s (%s)..."):format(modePrefix, myRole)
-	local sig = table.concat({ myRole, isDead and "1" or "0", roundGoing and "1" or "0", containerAlive and "1" or "0", canFarm and "1" or "0", State.undergroundFarmEnabled and "U1" or "U0" }, "|")
+		or ("Status: Farming (%s)..."):format(myRole)
+	local sig = table.concat({ myRole, isDead and "1" or "0", roundGoing and "1" or "0", containerAlive and "1" or "0", canFarm and "1" or "0" }, "|")
 	return canFarm, reason, sig
 end
 
@@ -1471,12 +1479,14 @@ local function ensureFlightStabilizers(hrp: BasePart, hum: Humanoid)
 	if Flight.savedPlatformStand == nil then Flight.savedPlatformStand = hum.PlatformStand end
 	hum.PlatformStand = true
 	if not Flight.alignAttachment or Flight.alignAttachment.Parent ~= hrp then
+		if Flight.alignAttachment then pcall(function() Flight.alignAttachment:Destroy() end) end
 		local att = Instance.new("Attachment")
 		att.Name = "MM2AutoFarmAtt"
 		att.Parent = hrp
 		Flight.alignAttachment = att
 	end
-	if not Flight.alignOrientation then
+	if not Flight.alignOrientation or Flight.alignOrientation.Parent ~= hrp then
+		if Flight.alignOrientation then pcall(function() Flight.alignOrientation:Destroy() end) end
 		local ao = Instance.new("AlignOrientation")
 		ao.Mode = Enum.OrientationAlignmentMode.OneAttachment
 		ao.Attachment0 = Flight.alignAttachment
@@ -1487,7 +1497,8 @@ local function ensureFlightStabilizers(hrp: BasePart, hum: Humanoid)
 		ao.Parent = hrp
 		Flight.alignOrientation = ao
 	end
-	if not Flight.alignVelocity then
+	if not Flight.alignVelocity or Flight.alignVelocity.Parent ~= hrp then
+		if Flight.alignVelocity then pcall(function() Flight.alignVelocity:Destroy() end) end
 		local lv = Instance.new("LinearVelocity")
 		lv.Attachment0 = Flight.alignAttachment
 		lv.RelativeTo = Enum.ActuatorRelativeTo.World
@@ -1549,42 +1560,6 @@ local function getVisualCenter(visual: Instance): Vector3?
 	return part and part.Position or nil
 end
 
-local function getVisualBottomY(visual: Instance, fallbackPos: Vector3): number
-	if visual:IsA("BasePart") then
-		return visual.Position.Y - visual.Size.Y * 0.5
-	end
-	if visual:IsA("Model") then
-		local cf, size = visual:GetBoundingBox()
-		return cf.Position.Y - size.Y * 0.5
-	end
-	local part = visual:FindFirstChildWhichIsA("BasePart", true)
-	if part then
-		return part.Position.Y - part.Size.Y * 0.5
-	end
-	return fallbackPos.Y
-end
-
-local function getUndergroundCrownOffset(char: Model, hrp: BasePart, hum: Humanoid?): number
-	local head = char:FindFirstChild("Head") :: BasePart?
-	if head then
-		local crownY = head.Position.Y + head.Size.Y * 0.5
-		return math.max(2.0, crownY - hrp.Position.Y)
-	end
-	local hip = (hum and hum.HipHeight and hum.HipHeight > 0) and hum.HipHeight or 2.0
-	return hip + hrp.Size.Y * 0.5 + 1.25
-end
-
-local function computeFarmTargetPos(char: Model, hrp: BasePart, hum: Humanoid?, visual: Instance, coinPos: Vector3): Vector3
-	if not State.undergroundFarmEnabled then
-		return coinPos
-	end
-	local crownOffset = getUndergroundCrownOffset(char, hrp, hum)
-	local visualBottomY = getVisualBottomY(visual, coinPos)
-	local targetCrownY = visualBottomY - CONFIG.UndergroundSurfaceMargin
-	local targetHrpY = targetCrownY - crownOffset
-	return Vector3.new(coinPos.X, targetHrpY, coinPos.Z)
-end
-
 local function resolveCoinTarget(entry: Instance): (Instance?, Vector3?)
 	if not entry or not entry.Parent then return nil, nil end
 	local visual: Instance = entry
@@ -1632,14 +1607,13 @@ end
 
 local function escapeFromMurderer(sessionId: number, epochAtStart: number, char: Model, hrp: BasePart, hum: Humanoid)
 	beginFlight(char, hum, hrp)
-	setStatusText(State.undergroundFarmEnabled and "Status: ESCAPING UNDERGROUND!" or "Status: ESCAPING MURDERER (<9)!")
+	setStatusText("Status: ESCAPING MURDERER (<9)!")
 	local timer = 0
 	while State.autoFarmEnabled and not State.isClosed and sessionId == State.farmSessionId and epochAtStart == State.roundEpoch and State.avoidMurdererEnabled do
 		local mPos, mDist = getClosestMurderer(hrp.Position)
 		if not mPos or mDist >= CONFIG.MurdererSafeRadius or timer > 1.4 or not isAliveCharacter(char) or isBagFull() then break end
 		local away = hrp.Position - mPos
-		local vertBias = State.undergroundFarmEnabled and -0.15 or 0.2
-		local dir = ((away.Magnitude > 0.05 and away.Unit or Vector3.new(1, 0, 0)) + Vector3.new(0, vertBias, 0)).Unit
+		local dir = ((away.Magnitude > 0.05 and away.Unit or Vector3.new(1, 0, 0)) + Vector3.new(0, 0.2, 0)).Unit
 		updateFlightStep(hrp, hum, hrp.Position + dir * 10, dir * CONFIG.EscapeSpeed)
 		timer += RunService.Heartbeat:Wait()
 	end
@@ -1651,11 +1625,10 @@ local function flyToCoin(sessionId: number, epochAtStart: number, coinEntry: Ins
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
 	if not (isAliveCharacter(char) and hum and hrp) then return false end
-	local visual, coinPos = resolveCoinTarget(coinEntry)
-	if not visual or not coinPos or not isCoinAvailable(coinEntry) then return false end
+	local visual, targetPos = resolveCoinTarget(coinEntry)
+	if not visual or not targetPos or not isCoinAvailable(coinEntry) then return false end
 
 	beginFlight(char, hum, hrp)
-	local targetPos = computeFarmTargetPos(char, hrp, hum, visual, coinPos)
 	local elapsed, touchTicks = 0, 0
 	while State.autoFarmEnabled and not State.isClosed and sessionId == State.farmSessionId and epochAtStart == State.roundEpoch do
 		if State.fullBagActionActive or isBagFull() or not isAliveCharacter(player.Character) then cleanupFlightState(char); return false end
@@ -1672,12 +1645,11 @@ local function flyToCoin(sessionId: number, epochAtStart: number, coinEntry: Ins
 			if Flight.alignVelocity then Flight.alignVelocity.VectorVelocity = Vector3.zero end
 			return true
 		end
-		local _, updatedCoinPos = resolveCoinTarget(coinEntry)
-		coinPos = updatedCoinPos or coinPos
-		targetPos = computeFarmTargetPos(char, hrp, hum, visual, coinPos)
+		local _, updatedPos = resolveCoinTarget(coinEntry)
+		targetPos = updatedPos or targetPos
 		local toTarget = targetPos - hrp.Position
 		if toTarget.Magnitude <= CONFIG.ArrivalRadius then
-			updateFlightStep(hrp, hum, coinPos, toTarget * 6)
+			updateFlightStep(hrp, hum, targetPos, toTarget * 6)
 			touchTicks += 1
 			if touchTicks >= 2 or not isCoinAvailable(coinEntry) then
 				if Flight.alignVelocity then Flight.alignVelocity.VectorVelocity = Vector3.zero end
@@ -1685,13 +1657,14 @@ local function flyToCoin(sessionId: number, epochAtStart: number, coinEntry: Ins
 			end
 		else
 			local speed = math.clamp(State.farmSpeed, CONFIG.FarmSpeedMin, CONFIG.FarmSpeedMax)
-			updateFlightStep(hrp, hum, coinPos, toTarget.Unit * speed)
+			updateFlightStep(hrp, hum, targetPos, toTarget.Unit * speed)
 		end
 		elapsed += RunService.Heartbeat:Wait()
 		if elapsed > CONFIG.CoinTimeout then
 			local exp = os.clock() + CONFIG.CoinBlacklistTTL
 			collectedCoins[coinEntry] = exp
 			collectedCoins[visual] = exp
+			if Flight.alignVelocity then Flight.alignVelocity.VectorVelocity = Vector3.zero end
 			return false
 		end
 	end
@@ -1763,22 +1736,10 @@ local function startAutoFarm()
 	end)
 end
 
-local function setUndergroundFarmEnabled(on: boolean)
-	if State.isClosed then return end
-	State.undergroundFarmEnabled = on
-	UndergroundSwitch.BackgroundColor3 = on and SHOOT_ON_COLOR or SHOOT_OFF_COLOR
-	TweenService:Create(UndergroundKnob, TweenInfo.new(0.15), { Position = on and SHOOT_KNOB_ON or SHOOT_KNOB_OFF }):Play()
-	syncLiveStateNow(true)
-end
-
 -- === Auto Grab Gun ===
 local function IsValidGunDrop(obj: Instance?): BasePart?
-	if not obj or typeof(obj) ~= "Instance" or not obj:IsA("BasePart") then
-		return nil
-	end
-	if obj.Name ~= "GunDrop" or not obj.Parent or not obj:IsDescendantOf(workspace) then
-		return nil
-	end
+	if not obj or typeof(obj) ~= "Instance" or not obj:IsA("BasePart") then return nil end
+	if obj.Name ~= "GunDrop" or not obj.Parent or not obj:IsDescendantOf(workspace) then return nil end
 	return obj
 end
 
@@ -1854,10 +1815,7 @@ local function setAutoGrabGunEnabled(on: boolean)
 
 				if gunDrop.Parent and char and hrp and hum and hum.Health > 0 and canGrab and not HasGun(LocalPlayer) then
 					local originalCFrame = hrp.CFrame
-
-					pcall(function()
-						hrp.CFrame = gunDrop.CFrame
-					end)
+					pcall(function() hrp.CFrame = gunDrop.CFrame end)
 					ZeroCharacterMomentum(char, hrp, false)
 
 					if typeof(firetouchinterest) == "function" then
@@ -1867,22 +1825,21 @@ local function setAutoGrabGunEnabled(on: boolean)
 						end)
 					end
 
-					RunService.Heartbeat:Wait()
+					task.wait(0.08)
 
 					if State.autoGrabGunEnabled and myRun == State.autoGrabRunId and not State.isClosed
-						and hrp and hrp.Parent and hum and hum.Health > 0 then
-						pcall(function()
-							hrp.CFrame = originalCFrame
-						end)
+						and hrp and hrp.Parent and hum and hum.Health > 0 and not State.autoFarmEnabled then
+						pcall(function() hrp.CFrame = originalCFrame end)
 						ZeroCharacterMomentum(char, hrp, false)
 					end
 
+					local waitDeadline = os.clock() + 1.2
 					while State.autoGrabGunEnabled and myRun == State.autoGrabRunId and not State.isClosed
-						and gunDrop and gunDrop.Parent and not HasGun(LocalPlayer) do
+						and gunDrop and gunDrop.Parent and not HasGun(LocalPlayer) and os.clock() < waitDeadline do
 						task.wait(0.05)
 					end
 				end
-				task.wait(0.05)
+				task.wait(0.08)
 			end
 		end
 	end)
@@ -2094,13 +2051,12 @@ local killAllConn = RunService.Heartbeat:Connect(function()
 		local ev = knife:FindFirstChild("KnifeStabbed", true)
 		if ev and ev:IsA("RemoteEvent") then pcall(function() ev:FireServer() end) end
 	elseif not anyTarget then
-		pcall(function() hrp.CFrame = KillAllState.anchor end)
+		if KillAllState.anchor then pcall(function() hrp.CFrame = KillAllState.anchor end) end
 		resetKillAllAnchor()
 	end
 end)
 
 -- === Кнопки, слайдер, перетаскивание и ремоуты ===
-UndergroundSwitch.Activated:Connect(function() setUndergroundFarmEnabled(not State.undergroundFarmEnabled) end)
 AutoGrabSwitch.Activated:Connect(function() setAutoGrabGunEnabled(not State.autoGrabGunEnabled) end)
 ShootSwitch.Activated:Connect(function() setShootEnabled(not shootEnabled) end)
 KillAllSwitch.Activated:Connect(function() setKillAllEnabled(not KillAllState.enabled) end)
@@ -2153,7 +2109,6 @@ local startPos = UDim2.new()
 local function isInteractiveDragBlock(inst: Instance?): boolean
 	if not inst then return false end
 	return inst == SliderTrack or inst:IsDescendantOf(SliderTrack)
-		or inst == UndergroundSwitch or inst:IsDescendantOf(UndergroundSwitch)
 		or inst == AutoGrabSwitch or inst:IsDescendantOf(AutoGrabSwitch)
 		or inst == ShootSwitch or inst:IsDescendantOf(ShootSwitch)
 		or inst == KillAllSwitch or inst:IsDescendantOf(KillAllSwitch)
@@ -2272,11 +2227,12 @@ local RespawnConn = player.CharacterAdded:Connect(function(newChar)
 	syncLiveStateNow(false)
 end)
 
+local destroyingConn: RBXScriptConnection? = nil
+
 local function shutdown()
 	if State.isClosed then return end
 	State.isClosed = true
 	State.autoFarmEnabled = false
-	State.undergroundFarmEnabled = false
 	State.autoGrabGunEnabled = false
 	State.autoGrabRunId += 1
 	shootEnabled = false
@@ -2285,6 +2241,7 @@ local function shutdown()
 	resetKillAllAnchor()
 	cleanupFlightState(player.Character)
 	if containerRemovingConn then containerRemovingConn:Disconnect(); containerRemovingConn = nil end
+	if destroyingConn then destroyingConn:Disconnect(); destroyingConn = nil end
 	for _, c in ipairs(roundConnections) do c:Disconnect() end
 	table.clear(roundConnections)
 	for plr in pairs(playerDynamicConns) do clearPlayerDynamicWatch(plr) end
@@ -2295,7 +2252,7 @@ local function shutdown()
 end
 
 CloseBtn.Activated:Connect(function() shutdown(); ScreenGui:Destroy() end)
-ScreenGui.Destroying:Connect(shutdown)
+destroyingConn = ScreenGui.Destroying:Connect(shutdown)
 
 syncLiveStateNow(false)
 selectTab("Farm")
