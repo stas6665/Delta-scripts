@@ -1,3 +1,6 @@
+-- Christmas Hub + Snow Token counter + Bag counter + AutoFarm MM2
+-- Executor: Delta (Android)
+
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
@@ -9,13 +12,28 @@ local LocalPlayer = Players.LocalPlayer
 local player = LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
+local function getFireTouchInterest()
+	if typeof(firetouchinterest) == "function" then
+		return firetouchinterest
+	end
+	if typeof(getgenv) == "function" then
+		local g = getgenv()
+		if g and type(g.firetouchinterest) == "function" then
+			return g.firetouchinterest
+		end
+	end
+	return nil
+end
+
+local deltaFireTouchInterest = getFireTouchInterest()
+
 local OLD = PlayerGui:FindFirstChild("Christmas2026_TokenHUD")
 if OLD then
 	OLD:Destroy()
 end
 
 -- === Безопасная загрузка модулей и ремоутов ===
-local function safeRequire(inst: Instance?)
+local function safeRequire(inst)
 	if not inst or not inst:IsA("ModuleScript") then return nil end
 	local ok, mod = pcall(require, inst)
 	return ok and mod or nil
@@ -88,39 +106,39 @@ local State = {
 	autoGrabRunId = 0,
 	lastContainerSearchTime = 0,
 	isClosed = false,
-	bagMax = nil :: number?,
+	bagMax = nil,
 	currentBagCoins = 0,
 	resolvedSnowTokenImg = "",
 	OrigBagIconImage = "",
 }
 
-local roundRolesCache: { [string]: { Role: string, Dead: boolean, updatedAt: number } } = {}
-local playerRoundData: { [string]: { [string]: any } } = {}
-local collectedCoins: { [Instance]: number } = {}
-local liveMurdererPositions: { Vector3 } = {}
-local cachedCoinContainer: Instance? = nil
-local activeCoinContainerRef: Instance? = nil
-local containerRemovingConn: RBXScriptConnection? = nil
+local roundRolesCache = {}
+local playerRoundData = {}
+local collectedCoins = {}
+local liveMurdererPositions = {}
+local cachedCoinContainer = nil
+local activeCoinContainerRef = nil
+local containerRemovingConn = nil
 
-local roundConnections: { RBXScriptConnection } = {}
-local playerDynamicConns: { [Player]: { RBXScriptConnection } } = {}
+local roundConnections = {}
+local playerDynamicConns = {}
 
 local Flight = {
-	noclipParts = {} :: { BasePart },
-	noclipSnapshot = {} :: { [BasePart]: boolean },
+	noclipParts = {},
+	noclipSnapshot = {},
 	noclipActive = false,
-	noclipConn = nil :: RBXScriptConnection?,
-	charDescAddedConn = nil :: RBXScriptConnection?,
+	noclipConn = nil,
+	charDescAddedConn = nil,
 	manualControlsLocked = false,
-	cachedControls = nil :: any,
+	cachedControls = nil,
 	animDisabled = false,
-	savedAnimTracks = {} :: { { track: AnimationTrack, weight: number, speed: number } },
-	animPlayedConn = nil :: RBXScriptConnection?,
-	savedAnimateEnabled = nil :: boolean?,
-	savedPlatformStand = nil :: boolean?,
-	alignOrientation = nil :: AlignOrientation?,
-	alignVelocity = nil :: LinearVelocity?,
-	alignAttachment = nil :: Attachment?,
+	savedAnimTracks = {},
+	animPlayedConn = nil,
+	savedAnimateEnabled = nil,
+	savedPlatformStand = nil,
+	alignOrientation = nil,
+	alignVelocity = nil,
+	alignAttachment = nil,
 }
 
 -- === Поиск оригинального FontFace MM2 ===
@@ -261,7 +279,7 @@ local TAB_ACTIVE_COLOR = Color3.fromRGB(64, 112, 152)
 local TAB_INACTIVE_COLOR = Color3.fromRGB(84, 110, 138)
 local TABS = { Farm = { Button = FarmTabBtn, Page = FarmTab } }
 
-local function selectTab(name: string)
+local function selectTab(name)
 	for tabName, tab in pairs(TABS) do
 		local on = (tabName == name)
 		tab.Page.Visible = on
@@ -321,7 +339,7 @@ TitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 TitleLabel.ZIndex = 4
 TitleLabel.Parent = Window
 
-local function ApplyMM2Font(label: TextLabel?, source: TextLabel?)
+local function ApplyMM2Font(label, source)
 	if not (label and source) then return end
 	pcall(function()
 		label.FontFace = source.FontFace
@@ -340,8 +358,8 @@ local function ApplyMM2Font(label: TextLabel?, source: TextLabel?)
 end
 
 -- === Счётчик токенов ===
-local BalanceLabel: TextLabel? = nil
-local TokenIconImage: ImageLabel? = nil
+local BalanceLabel = nil
+local TokenIconImage = nil
 
 local function buildFallbackTokensFrame()
 	local TokensFrame = Instance.new("Frame")
@@ -405,8 +423,8 @@ if OriginalTokensFrame then
 		ClonedTokens.Visible = true
 		ClonedTokens.ZIndex = 4
 		ClonedTokens.Parent = FarmTab
-		BalanceLabel = ClonedTokens:FindFirstChild("TextLabel", true) :: TextLabel?
-		TokenIconImage = ClonedTokens:FindFirstChild("Icon", true) :: ImageLabel?
+		BalanceLabel = ClonedTokens:FindFirstChild("TextLabel", true)
+		TokenIconImage = ClonedTokens:FindFirstChild("Icon", true)
 	end
 	if not BalanceLabel then buildFallbackTokensFrame() end
 else
@@ -595,7 +613,7 @@ local SHOOT_ON_COLOR = Color3.fromRGB(58, 158, 108)
 local SHOOT_KNOB_OFF = UDim2.new(0, 3, 0.5, -9)
 local SHOOT_KNOB_ON = UDim2.new(1, -21, 0.5, -9)
 
-local function createSwitchRow(name: string, yPos: number, text: string)
+local function createSwitchRow(name, yPos, text)
 	local row = Instance.new("Frame")
 	row.Name = name .. "Row"
 	row.Size = UDim2.new(1, -16, 0, 30)
@@ -748,7 +766,7 @@ PillStroke.Color = Color3.fromRGB(48, 76, 108)
 PillStroke.Thickness = 2
 PillStroke.Parent = MiniPill
 
-local function applyFontToAll(src: TextLabel)
+local function applyFontToAll(src)
 	for _, lbl in ipairs({ TitleLabel, ToggleFarmBtn, AvoidMurdererBtn, SpeedHeader, StatusLabel, BagCaption, ShowcaseTitle, GoalText, AutoGrabLabel, ShootLabel, KillAllLabel, FarmTabBtn }) do
 		ApplyMM2Font(lbl, src)
 	end
@@ -777,7 +795,7 @@ else
 	end)
 end
 
-local function setStatusText(text: string)
+local function setStatusText(text)
 	if not State.isClosed and StatusLabel and StatusLabel.Parent then
 		StatusLabel.Text = text
 	end
@@ -809,7 +827,7 @@ local function UpdateCurrencyIcons()
 	end
 end
 
-local function getProfileCoinsCount(): number
+local function getProfileCoinsCount()
 	local leaderstats = player:FindFirstChild("leaderstats")
 	if leaderstats then
 		for _, statName in ipairs({ "SnowTokens", "Snow Token", "SnowToken", "Tokens", "Coins" }) do
@@ -826,7 +844,7 @@ local function getProfileCoinsCount(): number
 	return math.max(0, tonumber(attr) or 0)
 end
 
-local function showCoinToast(delta: number)
+local function showCoinToast(delta)
 	if delta <= 0 or State.isClosed or not ToastHolder.Parent then return end
 	local iconImg = (BagSnowIcon.Image ~= "" and BagSnowIcon.Image)
 		or (State.resolvedSnowTokenImg ~= "" and State.resolvedSnowTokenImg)
@@ -902,7 +920,7 @@ end
 UpdateCurrencyIcons()
 UpdateCurrencyLabels()
 
-local function isBagFull(): boolean
+local function isBagFull()
 	if State.fullBagActionActive then return true end
 	if type(State.bagMax) == "number" and State.bagMax > 0 then return State.currentBagCoins >= State.bagMax end
 	return false
@@ -924,7 +942,7 @@ local function SetBagCount(amount, maxAmount)
 end
 
 -- === Анимации, NoClip и стабилизация полёта ===
-local function isToolEquipOrUseTrack(track: AnimationTrack?): boolean
+local function isToolEquipOrUseTrack(track)
 	if not track then return false end
 	local prio = track.Priority
 	if prio == Enum.AnimationPriority.Action or prio == Enum.AnimationPriority.Action2 or prio == Enum.AnimationPriority.Action3 or prio == Enum.AnimationPriority.Action4 then
@@ -943,7 +961,7 @@ local function isToolEquipOrUseTrack(track: AnimationTrack?): boolean
 	return false
 end
 
-local function stopNonToolAnimationTracks(animator: Animator)
+local function stopNonToolAnimationTracks(animator)
 	for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
 		if not isToolEquipOrUseTrack(track) then
 			local alreadySaved = false
@@ -958,7 +976,7 @@ local function stopNonToolAnimationTracks(animator: Animator)
 	end
 end
 
-local function disableFlightAnimations(char: Model, hum: Humanoid)
+local function disableFlightAnimations(char, hum)
 	if Flight.animDisabled then return end
 	table.clear(Flight.savedAnimTracks)
 	local animate = char:FindFirstChild("Animate")
@@ -978,7 +996,7 @@ local function disableFlightAnimations(char: Model, hum: Humanoid)
 	Flight.animDisabled = true
 end
 
-local function restoreFlightAnimations(char: Model?)
+local function restoreFlightAnimations(char)
 	if Flight.animPlayedConn then Flight.animPlayedConn:Disconnect(); Flight.animPlayedConn = nil end
 	if not Flight.animDisabled then return end
 	local c = char or player.Character
@@ -1019,7 +1037,7 @@ local function restoreAutoFarmNoClip()
 	Flight.noclipActive = false
 end
 
-local function clearFlightStabilizers(char: Model?)
+local function clearFlightStabilizers(char)
 	if Flight.alignVelocity then pcall(function() Flight.alignVelocity:Destroy() end); Flight.alignVelocity = nil end
 	if Flight.alignOrientation then pcall(function() Flight.alignOrientation:Destroy() end); Flight.alignOrientation = nil end
 	if Flight.alignAttachment then pcall(function() Flight.alignAttachment:Destroy() end); Flight.alignAttachment = nil end
@@ -1035,7 +1053,7 @@ local function clearFlightStabilizers(char: Model?)
 	end
 end
 
-local function setManualControlsLocked(locked: boolean)
+local function setManualControlsLocked(locked)
 	if locked == Flight.manualControlsLocked then return end
 	Flight.manualControlsLocked = locked
 	if not Flight.cachedControls then
@@ -1056,7 +1074,7 @@ local function setManualControlsLocked(locked: boolean)
 	end
 end
 
-local function cleanupFlightState(char: Model?)
+local function cleanupFlightState(char)
 	restoreAutoFarmNoClip()
 	clearFlightStabilizers(char)
 	restoreFlightAnimations(char)
@@ -1064,17 +1082,17 @@ local function cleanupFlightState(char: Model?)
 end
 
 -- === CoinContainer ===
-local function isValidCoinContainer(inst: Instance?): boolean
+local function isValidCoinContainer(inst)
 	return inst ~= nil and inst.Parent ~= nil and inst.Name == "CoinContainer" and inst:IsDescendantOf(workspace)
 end
 
-local function invalidateFarmSession(reasonText: string?)
+local function invalidateFarmSession(reasonText)
 	State.farmSessionId += 1
 	cleanupFlightState(player.Character)
 	if reasonText then setStatusText(reasonText) end
 end
 
-local function bindCoinContainer(cc: Instance)
+local function bindCoinContainer(cc)
 	if State.isClosed then return end
 	if activeCoinContainerRef == cc and cachedCoinContainer == cc then return end
 	if containerRemovingConn then containerRemovingConn:Disconnect(); containerRemovingConn = nil end
@@ -1093,7 +1111,7 @@ local function bindCoinContainer(cc: Instance)
 	end)
 end
 
-local function getCoinContainer(allowSearch: boolean?): Instance?
+local function getCoinContainer(allowSearch)
 	if isValidCoinContainer(cachedCoinContainer) then return cachedCoinContainer end
 	cachedCoinContainer = nil
 	if allowSearch == false then return nil end
@@ -1115,12 +1133,12 @@ local function getCoinContainer(allowSearch: boolean?): Instance?
 end
 
 -- === Детектор ролей и раунда ===
-local function trackRoundConn(conn: RBXScriptConnection?)
+local function trackRoundConn(conn)
 	if conn then table.insert(roundConnections, conn) end
 	return conn
 end
 
-local function isAliveCharacter(char: Model?): boolean
+local function isAliveCharacter(char)
 	if not char or not char.Parent then return false end
 	if char:GetAttribute("Dead") == true then return false end
 	local hum = char:FindFirstChildOfClass("Humanoid")
@@ -1128,7 +1146,7 @@ local function isAliveCharacter(char: Model?): boolean
 	return (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")) ~= nil
 end
 
-local function resetRoundState(reasonText: string?, keepAutoFarm: boolean?)
+local function resetRoundState(reasonText, keepAutoFarm)
 	State.roundEpoch += 1
 	State.roundActive = false
 	State.hasReceivedRoleData = false
@@ -1150,13 +1168,13 @@ local function resetRoundState(reasonText: string?, keepAutoFarm: boolean?)
 	if reasonText and State.autoFarmEnabled and keepAutoFarm then setStatusText(reasonText) end
 end
 
-local function pruneExpiredRoles(now: number)
+local function pruneExpiredRoles(now)
 	for plrName, entry in pairs(roundRolesCache) do
 		if (now - entry.updatedAt) > CONFIG.RoleCacheTTL then roundRolesCache[plrName] = nil end
 	end
 end
 
-local function setCachedPlayerRole(plrName: string, role: string?, dead: boolean?)
+local function setCachedPlayerRole(plrName, role, dead)
 	if type(plrName) ~= "string" or plrName == "" then return end
 	local prev = roundRolesCache[plrName]
 	local nextRole = (type(role) == "string" and role ~= "") and role or (prev and prev.Role or "")
@@ -1165,7 +1183,7 @@ local function setCachedPlayerRole(plrName: string, role: string?, dead: boolean
 	roundRolesCache[plrName] = { Role = nextRole, Dead = nextDead, updatedAt = os.clock() }
 end
 
-local function resolvePlayerNameFromKey(key: any, val: any): string?
+local function resolvePlayerNameFromKey(key, val)
 	if typeof(key) == "Instance" and key:IsA("Player") then return key.Name end
 	if type(key) == "string" then
 		local byName = Players:FindFirstChild(key)
@@ -1191,7 +1209,7 @@ local function resolvePlayerNameFromKey(key: any, val: any): string?
 	return nil
 end
 
-local function ingestPlayerDataPayload(data: any)
+local function ingestPlayerDataPayload(data)
 	if type(data) ~= "table" then return false end
 	local applied = false
 	for key, val in pairs(data) do
@@ -1212,7 +1230,7 @@ local function ingestPlayerDataPayload(data: any)
 	return applied
 end
 
-local function detectRoleFromGui(): string
+local function detectRoleFromGui()
 	local mainGui = PlayerGui:FindFirstChild("MainGUI")
 	local gameGui = mainGui and mainGui:FindFirstChild("Game")
 	if not gameGui then return "" end
@@ -1227,8 +1245,8 @@ local function detectRoleFromGui(): string
 	return ""
 end
 
-local function isEffectivelyVisible(inst: Instance): boolean
-	local cur: Instance? = inst
+local function isEffectivelyVisible(inst)
+	local cur = inst
 	while cur and cur ~= PlayerGui do
 		if cur:IsA("GuiObject") and not cur.Visible then return false end
 		if cur:IsA("ScreenGui") and not cur.Enabled then return false end
@@ -1239,7 +1257,7 @@ end
 
 local lobbyCheckCache = false
 local lobbyCheckTime = -math.huge
-local function isLobbyOrWaitingGui(): boolean
+local function isLobbyOrWaitingGui()
 	local now = os.clock()
 	if now - lobbyCheckTime < 0.5 then return lobbyCheckCache end
 	lobbyCheckTime = now
@@ -1264,7 +1282,7 @@ local function isLobbyOrWaitingGui(): boolean
 	return result
 end
 
-local function getMyRoleAndDead(): (string, boolean)
+local function getMyRoleAndDead()
 	pruneExpiredRoles(os.clock())
 	local alive = isAliveCharacter(player.Character)
 	if isLobbyOrWaitingGui() then return "", true end
@@ -1279,7 +1297,7 @@ local function getMyRoleAndDead(): (string, boolean)
 	return role, dead
 end
 
-local function evaluateLiveRoundSnapshot(): (boolean, string, string)
+local function evaluateLiveRoundSnapshot()
 	local myRole, isDead = getMyRoleAndDead()
 	local container = getCoinContainer(true)
 	local containerAlive = container ~= nil
@@ -1325,14 +1343,14 @@ local function refreshMurdererPositions()
 			local bp = plr:FindFirstChildOfClass("Backpack")
 			local holdsKnife = (char and char:FindFirstChild("Knife") ~= nil) or (bp and bp:FindFirstChild("Knife") ~= nil)
 			if (isM or holdsKnife) and isAliveCharacter(char) then
-				local hrp = char and (char:FindFirstChild("HumanoidRootPart") :: BasePart?)
+				local hrp = char and char:FindFirstChild("HumanoidRootPart")
 				if hrp then table.insert(liveMurdererPositions, hrp.Position) end
 			end
 		end
 	end
 end
 
-local function syncLiveStateNow(forceInvalidate: boolean?)
+local function syncLiveStateNow(forceInvalidate)
 	if State.isClosed then return end
 	UpdateCurrencyLabels()
 	local canFarm, reason, sig = evaluateLiveRoundSnapshot()
@@ -1348,7 +1366,7 @@ local function syncLiveStateNow(forceInvalidate: boolean?)
 	end
 end
 
-local function clearPlayerDynamicWatch(plr: Player)
+local function clearPlayerDynamicWatch(plr)
 	local list = playerDynamicConns[plr]
 	if list then
 		for _, c in ipairs(list) do c:Disconnect() end
@@ -1356,7 +1374,7 @@ local function clearPlayerDynamicWatch(plr: Player)
 	end
 end
 
-local function hookHumanoidWatch(plr: Player, hum: Humanoid, list: { RBXScriptConnection })
+local function hookHumanoidWatch(plr, hum, list)
 	table.insert(list, hum.Died:Connect(function()
 		setCachedPlayerRole(plr.Name, nil, true)
 		if plr == player then invalidateFarmSession("Status: You are DEAD — waiting") end
@@ -1371,9 +1389,9 @@ local function hookHumanoidWatch(plr: Player, hum: Humanoid, list: { RBXScriptCo
 	end))
 end
 
-local function hookPlayerDynamicWatch(plr: Player)
+local function hookPlayerDynamicWatch(plr)
 	clearPlayerDynamicWatch(plr)
-	local list: { RBXScriptConnection } = {}
+	local list = {}
 	local function bump()
 		local attrDead = plr:GetAttribute("Dead")
 		local attrRole = plr:GetAttribute("Role")
@@ -1422,9 +1440,9 @@ local function initRoundWatchers()
 	local endNames = { "RoundEnded", "GameEnd", "MatchEnded", "EndRound", "GameOver", "RoundEnd" }
 	local startNames = { "RoundStart", "RoundStarted", "GameStart", "MatchStart", "UpdateRole", "SetRole" }
 	local dataNames = { "UpdatePlayerData", "PlayerDataChanged", "SyncRoles", "RolesUpdated" }
-	local seenRemotes: { [Instance]: boolean } = {}
+	local seenRemotes = {}
 
-	local function scanFolder(folder: Instance?)
+	local function scanFolder(folder)
 		if not folder then return end
 		for _, rem in ipairs(folder:GetDescendants()) do
 			if rem:IsA("RemoteEvent") and not seenRemotes[rem] then
@@ -1457,7 +1475,7 @@ end
 initRoundWatchers()
 
 -- === Навигация и AutoFarm ===
-local function getClosestMurderer(pos: Vector3): (Vector3?, number)
+local function getClosestMurderer(pos)
 	local bestPos, bestDist = nil, math.huge
 	for _, mPos in ipairs(liveMurdererPositions) do
 		local d = (mPos - pos).Magnitude
@@ -1466,13 +1484,13 @@ local function getClosestMurderer(pos: Vector3): (Vector3?, number)
 	return bestPos, bestDist
 end
 
-local function isPositionNearMurderer(pos: Vector3, radius: number): boolean
+local function isPositionNearMurderer(pos, radius)
 	if not State.avoidMurdererEnabled then return false end
 	local _, dist = getClosestMurderer(pos)
 	return dist < radius
 end
 
-local function ensureFlightStabilizers(hrp: BasePart, hum: Humanoid)
+local function ensureFlightStabilizers(hrp, hum)
 	if Flight.savedPlatformStand == nil then Flight.savedPlatformStand = hum.PlatformStand end
 	hum.PlatformStand = true
 	if not Flight.alignAttachment or Flight.alignAttachment.Parent ~= hrp then
@@ -1506,7 +1524,7 @@ local function ensureFlightStabilizers(hrp: BasePart, hum: Humanoid)
 	end
 end
 
-local function updateFlightStep(hrp: BasePart, hum: Humanoid, lookPos: Vector3, velocity: Vector3)
+local function updateFlightStep(hrp, hum, lookPos, velocity)
 	ensureFlightStabilizers(hrp, hum)
 	if Flight.alignVelocity then Flight.alignVelocity.VectorVelocity = velocity end
 	if Flight.alignOrientation then
@@ -1518,7 +1536,7 @@ local function updateFlightStep(hrp: BasePart, hum: Humanoid, lookPos: Vector3, 
 	hrp.AssemblyAngularVelocity = Vector3.zero
 end
 
-local function beginFlight(char: Model, hum: Humanoid, hrp: BasePart)
+local function beginFlight(char, hum, hrp)
 	if not Flight.noclipActive then
 		table.clear(Flight.noclipParts)
 		table.clear(Flight.noclipSnapshot)
@@ -1550,16 +1568,16 @@ local function beginFlight(char: Model, hum: Humanoid, hrp: BasePart)
 	disableFlightAnimations(char, hum)
 end
 
-local function getVisualCenter(visual: Instance): Vector3?
+local function getVisualCenter(visual)
 	if visual:IsA("BasePart") then return visual.Position end
 	if visual:IsA("Model") then return visual:GetPivot().Position end
 	local part = visual:FindFirstChildWhichIsA("BasePart", true)
 	return part and part.Position or nil
 end
 
-local function resolveCoinTarget(entry: Instance): (Instance?, Vector3?)
+local function resolveCoinTarget(entry)
 	if not entry or not entry.Parent then return nil, nil end
-	local visual: Instance = entry
+	local visual = entry
 	if entry.Name == "Coin_Server" then
 		local cv = entry:FindFirstChild("CoinVisual")
 		if not cv then return nil, nil end
@@ -1571,7 +1589,7 @@ local function resolveCoinTarget(entry: Instance): (Instance?, Vector3?)
 	return pos and visual or nil, pos
 end
 
-local function isCoinAvailable(entry: Instance): boolean
+local function isCoinAvailable(entry)
 	if not entry or not entry.Parent then return false end
 	local now = os.clock()
 	if (collectedCoins[entry] or 0) > now then return false end
@@ -1583,7 +1601,7 @@ local function isCoinAvailable(entry: Instance): boolean
 	return true
 end
 
-local function findNearestCoin(origin: Vector3, radiusLimit: number?)
+local function findNearestCoin(origin, radiusLimit)
 	local container = getCoinContainer(true)
 	if not container then return nil, nil end
 	local bestCoin, bestPos, bestScore = nil, nil, math.huge
@@ -1602,7 +1620,7 @@ local function findNearestCoin(origin: Vector3, radiusLimit: number?)
 	return bestCoin, bestPos
 end
 
-local function escapeFromMurderer(sessionId: number, epochAtStart: number, char: Model, hrp: BasePart, hum: Humanoid)
+local function escapeFromMurderer(sessionId, epochAtStart, char, hrp, hum)
 	beginFlight(char, hum, hrp)
 	setStatusText("Status: ESCAPING MURDERER (<9)!")
 	local timer = 0
@@ -1617,10 +1635,10 @@ local function escapeFromMurderer(sessionId: number, epochAtStart: number, char:
 	if Flight.alignVelocity and Flight.alignVelocity.Parent then Flight.alignVelocity.VectorVelocity = Vector3.zero end
 end
 
-local function flyToCoin(sessionId: number, epochAtStart: number, coinEntry: Instance): boolean
+local function flyToCoin(sessionId, epochAtStart, coinEntry)
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	if not (isAliveCharacter(char) and hum and hrp) then return false end
 	local visual, targetPos = resolveCoinTarget(coinEntry)
 	if not visual or not targetPos or not isCoinAvailable(coinEntry) then return false end
@@ -1669,7 +1687,7 @@ local function flyToCoin(sessionId: number, epochAtStart: number, coinEntry: Ins
 	return false
 end
 
-local function stopAutoFarm(statusMsg: string?)
+local function stopAutoFarm(statusMsg)
 	State.autoFarmEnabled = false
 	State.farmRunId += 1
 	State.farmSessionId += 1
@@ -1690,7 +1708,7 @@ local function startAutoFarm()
 	syncLiveStateNow(false)
 
 	task.spawn(function()
-		local clusterAnchor: Vector3? = nil
+		local clusterAnchor = nil
 		local lastEpochSeen = State.roundEpoch
 		while State.autoFarmEnabled and myRun == State.farmRunId and not State.isClosed do
 			if State.roundEpoch ~= lastEpochSeen then clusterAnchor = nil; lastEpochSeen = State.roundEpoch end
@@ -1702,7 +1720,7 @@ local function startAutoFarm()
 
 			local char = player.Character
 			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
 			if not (hum and hrp) then task.wait(0.1); continue end
 
 			if State.avoidMurdererEnabled then
@@ -1734,13 +1752,13 @@ local function startAutoFarm()
 end
 
 -- === Auto Grab Gun ===
-local function IsValidGunDrop(obj: Instance?): BasePart?
+local function IsValidGunDrop(obj)
 	if not obj or typeof(obj) ~= "Instance" or not obj:IsA("BasePart") then return nil end
 	if obj.Name ~= "GunDrop" or not obj.Parent or not obj:IsDescendantOf(workspace) then return nil end
 	return obj
 end
 
-local function FindGunDrop(): BasePart?
+local function FindGunDrop()
 	for _, mapObj in ipairs(workspace:GetChildren()) do
 		if mapObj:IsA("Model") or mapObj:IsA("Folder") then
 			local gunDrop = IsValidGunDrop(mapObj:FindFirstChild("GunDrop"))
@@ -1758,11 +1776,11 @@ local function FindGunDrop(): BasePart?
 	return nil
 end
 
-local function IsGunItem(item: Instance?): boolean
+local function IsGunItem(item)
 	return item ~= nil and item:IsA("Tool") and (item.Name == "Gun" or item:GetAttribute("IsGun") == true)
 end
 
-local function HasGun(plr: Player?): boolean
+local function HasGun(plr)
 	if not plr then return false end
 	if plr.Character then
 		for _, item in ipairs(plr.Character:GetChildren()) do
@@ -1778,7 +1796,7 @@ local function HasGun(plr: Player?): boolean
 	return false
 end
 
-local function ZeroCharacterMomentum(char: Model?, hrp: BasePart?, includeAllParts: boolean?)
+local function ZeroCharacterMomentum(char, hrp, includeAllParts)
 	if hrp then pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero; hrp.AssemblyAngularVelocity = Vector3.zero end) end
 	if includeAllParts and char then
 		for _, part in ipairs(char:GetChildren()) do
@@ -1787,7 +1805,7 @@ local function ZeroCharacterMomentum(char: Model?, hrp: BasePart?, includeAllPar
 	end
 end
 
-local function setAutoGrabGunEnabled(on: boolean)
+local function setAutoGrabGunEnabled(on)
 	if State.isClosed then return end
 	State.autoGrabGunEnabled = on
 	State.autoGrabRunId += 1
@@ -1805,7 +1823,7 @@ local function setAutoGrabGunEnabled(on: boolean)
 				task.wait(0.25)
 			else
 				local char = LocalPlayer.Character
-				local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+				local hrp = char and char:FindFirstChild("HumanoidRootPart")
 				local hum = char and char:FindFirstChildOfClass("Humanoid")
 				local myRole = getMyRoleAndDead()
 				local canGrab = (not State.hasReceivedRoleData) or (myRole == "Innocent") or (myRole == "")
@@ -1815,10 +1833,10 @@ local function setAutoGrabGunEnabled(on: boolean)
 					pcall(function() hrp.CFrame = gunDrop.CFrame end)
 					ZeroCharacterMomentum(char, hrp, false)
 
-					if typeof(firetouchinterest) == "function" then
+					if deltaFireTouchInterest then
 						pcall(function()
-							firetouchinterest(hrp, gunDrop, 0)
-							firetouchinterest(hrp, gunDrop, 1)
+							deltaFireTouchInterest(hrp, gunDrop, 0)
+							deltaFireTouchInterest(hrp, gunDrop, 1)
 						end)
 					end
 
@@ -1855,14 +1873,14 @@ local ShootConfig = {
 }
 
 local lastShotT, shootingBusy, shootEnabled, shootRunId = 0, false, false, 0
-local aimPart: BasePart? = nil
-local aimSamples: { { t: number, pos: Vector3 } } = {}
+local aimPart = nil
+local aimSamples = {}
 local aimTeleportUntil = 0
-local murdererTrackConn: RBXScriptConnection? = nil
-local shootDataConn: RBXScriptConnection? = nil
+local murdererTrackConn = nil
+local shootDataConn = nil
 local lastGunWallCheckT, lastGunWallTeleportT = 0, 0
 
-local function getMurdererChar(): Model?
+local function getMurdererChar()
 	for name, e in pairs(roundRolesCache) do
 		if e.Role == "Murderer" and not e.Dead then
 			local plr = Players:FindFirstChild(name)
@@ -1880,7 +1898,7 @@ end
 
 local function updateAimTrack()
 	local mc = getMurdererChar()
-	local part = mc and (mc:FindFirstChild("LowerTorso") or mc:FindFirstChild("Torso") or mc:FindFirstChild("HumanoidRootPart")) :: BasePart?
+	local part = mc and (mc:FindFirstChild("LowerTorso") or mc:FindFirstChild("Torso") or mc:FindFirstChild("HumanoidRootPart"))
 	if part ~= aimPart then aimPart = part; table.clear(aimSamples) end
 	if not part then return end
 	local now, pos = os.clock(), part.Position
@@ -1893,7 +1911,7 @@ local function updateAimTrack()
 	while #aimSamples > 2 and (now - aimSamples[1].t) > ShootConfig.SampleWindow do table.remove(aimSamples, 1) end
 end
 
-local function ensureGunEquipped(): Tool?
+local function ensureGunEquipped()
 	local c = LocalPlayer.Character
 	local h = c and c:FindFirstChildOfClass("Humanoid")
 	if not (c and h and h.Health > 0) then return nil end
@@ -1904,18 +1922,18 @@ local function ensureGunEquipped(): Tool?
 	if bg and bg:IsA("Tool") then
 		h:EquipTool(bg)
 		task.wait(0.15)
-		return c:FindFirstChild("Gun") :: Tool?
+		return c:FindFirstChild("Gun")
 	end
 	return nil
 end
 
-local function guardGunFromWallIntersection(gun: Tool): boolean
+local function guardGunFromWallIntersection(gun)
 	local now = os.clock()
 	if now - lastGunWallCheckT < 0.08 then return false end
 	lastGunWallCheckT = now
 	local char = LocalPlayer.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
-	local handle = gun:FindFirstChild("Handle") :: BasePart?
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local handle = gun:FindFirstChild("Handle")
 	if not (char and hrp and handle) then return false end
 	local params = OverlapParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
@@ -1942,8 +1960,8 @@ local function shootMurderer()
 		local gun = ensureGunEquipped()
 		local rem = gun and gun:FindFirstChild("Shoot", true)
 		local mc = getMurdererChar()
-		local lt = mc and (mc:FindFirstChild("LowerTorso") or mc:FindFirstChild("Torso") or mc:FindFirstChild("HumanoidRootPart")) :: BasePart?
-		local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") :: BasePart?
+		local lt = mc and (mc:FindFirstChild("LowerTorso") or mc:FindFirstChild("Torso") or mc:FindFirstChild("HumanoidRootPart"))
+		local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 		if not (rem and rem:IsA("RemoteEvent") and lt and root) then return end
 		local orig = lt.Position
 		if (orig - root.Position).Magnitude > ShootConfig.MaxShotDistance then return end
@@ -1965,7 +1983,7 @@ local function shootMurderer()
 	shootingBusy = false
 end
 
-local function setShootEnabled(on: boolean)
+local function setShootEnabled(on)
 	if State.isClosed then return end
 	shootEnabled = on
 	shootRunId += 1
@@ -1990,7 +2008,7 @@ local function setShootEnabled(on: boolean)
 end
 
 -- === Kill All (bag full) ===
-local KillAllState = { enabled = false, anchor = nil :: CFrame?, lastEquip = 0, lastAttack = 0 }
+local KillAllState = { enabled = false, anchor = nil, lastEquip = 0, lastAttack = 0 }
 
 local function resetKillAllAnchor()
 	KillAllState.anchor = nil
@@ -1999,7 +2017,7 @@ local function resetKillAllAnchor()
 	if hum and hum.Health > 0 then pcall(function() hum.AutoRotate = true end) end
 end
 
-local function setKillAllEnabled(on: boolean)
+local function setKillAllEnabled(on)
 	if State.isClosed then return end
 	KillAllState.enabled = on
 	if not on then resetKillAllAnchor() end
@@ -2013,11 +2031,11 @@ local killAllConn = RunService.Heartbeat:Connect(function()
 		return
 	end
 	local char = LocalPlayer.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (isAliveCharacter(char) and hrp and hum) then return end
 	local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
-	local knife = (char:FindFirstChild("Knife") or (bp and bp:FindFirstChild("Knife"))) :: Tool?
+	local knife = (char:FindFirstChild("Knife") or (bp and bp:FindFirstChild("Knife")))
 	if not knife or not knife:IsA("Tool") then return end
 
 	cleanupFlightState(char)
@@ -2031,13 +2049,16 @@ local killAllConn = RunService.Heartbeat:Connect(function()
 	local anyTarget = false
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr ~= LocalPlayer and isAliveCharacter(plr.Character) then
-			local tRoot = plr.Character:FindFirstChild("HumanoidRootPart") :: BasePart?
+			local tRoot = plr.Character:FindFirstChild("HumanoidRootPart")
 			if tRoot and not tRoot.Anchored then
 				anyTarget = true
 				pcall(function() tRoot.CFrame = CFrame.new(strikePoint); tRoot.AssemblyLinearVelocity = Vector3.zero end)
-				local handle = knife:FindFirstChild("Handle") :: BasePart?
-				if handle and typeof(firetouchinterest) == "function" then
-					pcall(function() firetouchinterest(handle, tRoot, 0); firetouchinterest(handle, tRoot, 1) end)
+				local handle = knife:FindFirstChild("Handle")
+				if handle and deltaFireTouchInterest then
+					pcall(function()
+						deltaFireTouchInterest(handle, tRoot, 0)
+						deltaFireTouchInterest(handle, tRoot, 1)
+					end)
 				end
 			end
 		end
@@ -2081,7 +2102,7 @@ MiniPill.Activated:Connect(function()
 end)
 
 local slidingSpeed = false
-local function updateSpeedFromInput(inputPosX: number)
+local function updateSpeedFromInput(inputPosX)
 	local absPos = SliderTrack.AbsolutePosition.X
 	local absSize = math.max(1, SliderTrack.AbsoluteSize.X)
 	local alpha = math.clamp((inputPosX - absPos) / absSize, 0, 1)
@@ -2099,11 +2120,11 @@ SliderTrack.InputBegan:Connect(function(input)
 end)
 
 local dragging = false
-local dragTarget: GuiObject? = nil
+local dragTarget = nil
 local dragStart = Vector3.zero
 local startPos = UDim2.new()
 
-local function isInteractiveDragBlock(inst: Instance?): boolean
+local function isInteractiveDragBlock(inst)
 	if not inst then return false end
 	return inst == SliderTrack or inst:IsDescendantOf(SliderTrack)
 		or inst == AutoGrabSwitch or inst:IsDescendantOf(AutoGrabSwitch)
@@ -2113,7 +2134,7 @@ local function isInteractiveDragBlock(inst: Instance?): boolean
 		or inst == ToggleFarmBtn or inst == AvoidMurdererBtn
 end
 
-local function attachDrag(guiObj: GuiObject, target: GuiObject)
+local function attachDrag(guiObj, target)
 	guiObj.InputBegan:Connect(function(input)
 		if dragging or State.isClosed then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -2149,7 +2170,7 @@ local EndedConn = UserInputService.InputEnded:Connect(function(input)
 	end
 end)
 
-local InvConn: RBXScriptConnection? = nil
+local InvConn = nil
 local invEventInst = InventoryRemotes and InventoryRemotes:FindFirstChild("InventoryDataChanged")
 if invEventInst then
 	if invEventInst:IsA("BindableEvent") then
@@ -2224,7 +2245,7 @@ local RespawnConn = player.CharacterAdded:Connect(function(newChar)
 	syncLiveStateNow(false)
 end)
 
-local destroyingConn: RBXScriptConnection? = nil
+local destroyingConn = nil
 
 local function shutdown()
 	if State.isClosed then return end
