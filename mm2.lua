@@ -1,6 +1,3 @@
--- Christmas Hub + Snow Token counter + Bag counter + AutoFarm MM2
--- Executor: Delta (Android)
-
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
