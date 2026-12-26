@@ -3033,4 +3033,201 @@ MiniPill.Activated:Connect(function()
 	playUiSound(ClickSound)
 end)
 
--- === Ползунок Far
+-- === Ползунок Farm Speed ===
+local slidingSpeed = false
+
+local function updateSpeedFromInput(inputPosX: number)
+	FarmPanel.ScrollingEnabled = false
+	local absPos = SliderTrack.AbsolutePosition.X
+	local absSize = math.max(1, SliderTrack.AbsoluteSize.X)
+	local alpha = math.clamp((inputPosX - absPos) / absSize, 0, 1)
+	local raw = CONFIG.FarmSpeedMin + alpha * (CONFIG.FarmSpeedMax - CONFIG.FarmSpeedMin)
+	farmSpeed = math.clamp(math.floor(raw + 0.5), CONFIG.FarmSpeedMin, CONFIG.FarmSpeedMax)
+	SliderFill.Size = UDim2.new((farmSpeed - CONFIG.FarmSpeedMin) / (CONFIG.FarmSpeedMax - CONFIG.FarmSpeedMin), 0, 1, 0)
+	SpeedHeader.Text = ("Farm Speed: %d studs/s"):format(farmSpeed)
+end
+
+SliderTrack.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		slidingSpeed = true
+		updateSpeedFromInput(input.Position.X)
+	end
+end)
+
+-- === Прореженный скан мардера, кэша, Snow Token ESP, Tracer ESP и авто-состояния ===
+local lastPruneTime = 0
+local lastMurdererScan = 0
+local lastLiveStateCheck = 0
+local lastEspRefresh = 0
+local LiveSyncConn = RunService.Heartbeat:Connect(function()
+	if isClosed then return end
+	local now = os.clock()
+	if now - lastMurdererScan >= CONFIG.MurdererScanInterval then lastMurdererScan = now; refreshMurdererPositions() end
+	if now - lastLiveStateCheck >= CONFIG.LiveStateCheckInterval then lastLiveStateCheck = now; syncLiveStateNow(false) end
+	if espSnowTokenEnabled and (now - lastEspRefresh >= 0.25) then
+		lastEspRefresh = now
+		refreshSnowTokenEsp()
+	end
+	if espTracerEnabled then
+		refreshTracerEsp()
+	end
+	if now - lastPruneTime >= 0.5 then
+		lastPruneTime = now
+		pruneExpiredRoles(now)
+		for inst, exp in pairs(collectedCoins) do
+			if typeof(inst) ~= "Instance" or not inst.Parent or now >= exp then collectedCoins[inst] = nil end
+		end
+	end
+	if cachedCoinContainer and not isValidCoinContainer(cachedCoinContainer) then
+		cachedCoinContainer = nil; activeCoinContainerRef = nil; roundActive = false
+		invalidateFarmSession("Status: CoinContainer removed — waiting")
+	end
+end)
+
+local WorkspaceAddedConn = workspace.DescendantAdded:Connect(function(desc)
+	if not isClosed and desc.Name == "CoinContainer" then
+		bindCoinContainer(desc)
+		syncLiveStateNow(false)
+		if espSnowTokenEnabled then refreshSnowTokenEsp() end
+	end
+end)
+
+local InvConn: RBXScriptConnection? = nil
+local invEventInst = InventoryRemotes and InventoryRemotes:FindFirstChild("InventoryDataChanged")
+if invEventInst then
+	if invEventInst:IsA("BindableEvent") then
+		InvConn = invEventInst.Event:Connect(function(_, changedItem) if changedItem == CurrencyName or changedItem == nil then UpdateCurrencyLabels() end end)
+	elseif invEventInst:IsA("RemoteEvent") then
+		InvConn = invEventInst.OnClientEvent:Connect(function(_, changedItem) if changedItem == CurrencyName or changedItem == nil then UpdateCurrencyLabels() end end)
+	end
+end
+
+local CoinCollectedConn = CoinCollectedRemote and CoinCollectedRemote:IsA("RemoteEvent")
+	and CoinCollectedRemote.OnClientEvent:Connect(function(bagId, currentCoins, maxCoins, _)
+		local prevCoins = currentBagCoins
+		local newCoins = tonumber(currentCoins) or prevCoins
+		local delta = newCoins - prevCoins
+		SetBagCount(newCoins, maxCoins)
+		if delta > 0 then showCoinToast(delta) end
+		if bagId and type(currentCoins) == "number" and type(maxCoins) == "number" and maxCoins > 0 and currentCoins >= maxCoins then
+			BagCaption.Text = "FULL!"
+			if autoFarmEnabled then stopAutoFarm("Status: Bag FULL — AutoFarm OFF") end
+		end
+	end) or nil
+
+local CoinsStartedConn = CoinsStartedRemote and CoinsStartedRemote:IsA("RemoteEvent")
+	and CoinsStartedRemote.OnClientEvent:Connect(function(bagsData)
+		resetRoundState(nil, true)
+		hasReceivedRoleData = true
+		roundActive = true
+		if type(bagsData) == "table" then
+			for _, info in pairs(bagsData) do
+				if type(info) == "table" and type(info.Max) == "number" and info.Max > 0 then bagMax = info.Max; break end
+			end
+		end
+		SetBagCount(0, bagMax)
+		syncLiveStateNow(false)
+	end) or nil
+
+local RespawnConn = player.CharacterAdded:Connect(function(newChar)
+	cleanupFlightState(newChar)
+	teleportReturnCFrame = nil
+	if autoFarmEnabled then invalidateFarmSession("Status: Respawned — checking round") end
+	syncLiveStateNow(false)
+end)
+
+-- === Перетаскивание GUI и плашки (Android/Delta touch) ===
+local function isInteractiveDragBlock(inst: Instance?): boolean
+	if not inst then return false end
+	if inst == SliderTrack or inst:IsDescendantOf(SliderTrack) then return true end
+	if inst == ShootSwitch or inst:IsDescendantOf(ShootSwitch) then return true end
+	if inst == AutoFarmSwitch or inst:IsDescendantOf(AutoFarmSwitch) then return true end
+	if inst == AvoidMurdererSwitch or inst:IsDescendantOf(AvoidMurdererSwitch) then return true end
+	if inst == EspSnowTokenSwitch or inst:IsDescendantOf(EspSnowTokenSwitch) then return true end
+	if inst == CoinTracerSwitch or inst:IsDescendantOf(CoinTracerSwitch) then return true end
+	if inst == FarmTabBtn or inst == EspTabBtn then return true end
+	if inst == FarmPanel or inst:IsDescendantOf(FarmPanel) then return true end
+	if inst == EspPanel or inst:IsDescendantOf(EspPanel) then return true end
+	if inst == CloseBtn or inst == MinimizeBtn then return true end
+	return false
+end
+
+local function attachDrag(guiObj: GuiObject, target: GuiObject)
+	guiObj.InputBegan:Connect(function(input)
+		if dragging or isClosed then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if target == Window and isInteractiveDragBlock(guiObj) then return end
+			dragging = true; dragTarget = target; dragStart = input.Position; startPos = target.Position
+			if target == MiniPill then pillDragged = false end
+		end
+	end)
+end
+
+attachDrag(Window, Window)
+for _, desc in ipairs(Window:GetDescendants()) do
+	if desc:IsA("GuiObject") and not isInteractiveDragBlock(desc) then attachDrag(desc, Window) end
+end
+attachDrag(MiniPill, MiniPill)
+
+local ChangedConn = UserInputService.InputChanged:Connect(function(input)
+	if isClosed then return end
+	if slidingSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		updateSpeedFromInput(input.Position.X)
+		return
+	end
+	if dragging and dragTarget and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local delta = input.Position - dragStart
+		if dragTarget == MiniPill and delta.Magnitude > 8 then pillDragged = true end
+		dragTarget.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+	end
+end)
+
+local EndedConn = UserInputService.InputEnded:Connect(function(input)
+	FarmPanel.ScrollingEnabled = true
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = false; dragTarget = nil; slidingSpeed = false
+	end
+end)
+
+local function shutdown()
+	if isClosed then return end
+	isClosed = true; autoFarmEnabled = false; dragging = false; dragTarget = nil; slidingSpeed = false
+	espSnowTokenEnabled = false; espTracerEnabled = false
+	clearEspHighlights()
+	clearTracerEsp()
+	shootEnabled = false; shootRunId += 1
+	if shootDataConn then shootDataConn:Disconnect(); shootDataConn = nil end
+	if murdererTrackConn then murdererTrackConn:Disconnect(); murdererTrackConn = nil end
+	farmRunId += 1; farmSessionId += 1
+	cleanupFlightState(player.Character)
+	if containerRemovingConn then containerRemovingConn:Disconnect(); containerRemovingConn = nil end
+	for _, c in ipairs(roundConnections) do c:Disconnect() end
+	table.clear(roundConnections)
+	for plr in pairs(playerDynamicConns) do clearPlayerDynamicWatch(plr) end
+	if LiveSyncConn then LiveSyncConn:Disconnect() end
+	if WorkspaceAddedConn then WorkspaceAddedConn:Disconnect() end
+	if InvConn then InvConn:Disconnect() end
+	if CoinCollectedConn then CoinCollectedConn:Disconnect() end
+	if CoinsStartedConn then CoinsStartedConn:Disconnect() end
+	if RespawnConn then RespawnConn:Disconnect() end
+	if ChangedConn then ChangedConn:Disconnect() end
+	if EndedConn then EndedConn:Disconnect() end
+	if ClickSound then ClickSound:Destroy() end
+	if MiniPill and MiniPill.Parent then MiniPill:Destroy() end
+end
+
+CloseBtn.Activated:Connect(function()
+	playUiSound(ClickSound)
+	task.delay(0.08, function()
+		shutdown()
+		if ScreenGui and ScreenGui.Parent then ScreenGui:Destroy() end
+	end)
+end)
+ScreenGui.Destroying:Connect(shutdown)
+
+syncLiveStateNow(false)
+selectTab("Farm")
+playUiSound(ClickSound)
+end
+
+startMM2Logic()
