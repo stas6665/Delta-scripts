@@ -331,7 +331,6 @@ end
 
 local FarmTabBtn = makeTabButton("TabFarm", "Farm", 1)
 local EspTabBtn = makeTabButton("TabESP", "ESP", 2)
-local ProtectionTabBtn = makeTabButton("TabProtection", "Protection", 3)
 
 -- === Страницы вкладок ===
 local PagePos = UDim2.fromScale(SIDEBAR_SCALE + 0.035, 0)
@@ -356,22 +355,11 @@ EspTab.Visible = false
 EspTab.ZIndex = 3
 EspTab.Parent = Window
 
-local ProtectionTab = Instance.new("Frame")
-ProtectionTab.Name = "ProtectionTab"
-ProtectionTab.Position = PagePos
-ProtectionTab.Size = PageSize
-ProtectionTab.BackgroundTransparency = 1
-ProtectionTab.BorderSizePixel = 0
-ProtectionTab.Visible = false
-ProtectionTab.ZIndex = 3
-ProtectionTab.Parent = Window
-
 local TAB_ACTIVE_COLOR = Color3.fromRGB(64, 112, 152)
 local TAB_INACTIVE_COLOR = Color3.fromRGB(84, 110, 138)
 local TABS = {
 	Farm = { Button = FarmTabBtn, Page = FarmTab },
 	ESP = { Button = EspTabBtn, Page = EspTab },
-	Protection = { Button = ProtectionTabBtn, Page = ProtectionTab },
 }
 
 local function selectTab(name: string)
@@ -385,7 +373,6 @@ end
 
 FarmTabBtn.Activated:Connect(function() selectTab("Farm") end)
 EspTabBtn.Activated:Connect(function() selectTab("ESP") end)
-ProtectionTabBtn.Activated:Connect(function() selectTab("Protection") end)
 
 local MinimizeBtn = Instance.new("TextButton")
 MinimizeBtn.Name = "Minimize"
@@ -1050,55 +1037,6 @@ Instance.new("UIStroke", EspTitle).Thickness = 2
 
 local _, EspSnowTokenSwitch, EspSnowTokenKnob = makeSwitchRow(EspPanel, "EspSnowToken", "Snow Token ESP", 2, false)
 local _, CoinTracerSwitch, CoinTracerKnob = makeSwitchRow(EspPanel, "CoinTracerESP", "Tracer ESP", 3, false)
-
--- === Страница вкладки Protection (тумблер Anti-Fling) ===
-local ProtectionPanel = Instance.new("Frame")
-ProtectionPanel.Name = "ProtectionPanel"
-ProtectionPanel.Position = UDim2.fromScale(0.02, 0.15)
-ProtectionPanel.Size = UDim2.fromScale(0.96, 0.80)
-ProtectionPanel.BackgroundColor3 = BAR_COLOR
-ProtectionPanel.BackgroundTransparency = 0.12
-ProtectionPanel.BorderSizePixel = 0
-ProtectionPanel.ZIndex = 4
-ProtectionPanel.Parent = ProtectionTab
-Instance.new("UICorner", ProtectionPanel).CornerRadius = UDim.new(0, 12)
-
-local ProtectionStroke = Instance.new("UIStroke")
-ProtectionStroke.Color = Color3.fromRGB(48, 76, 108)
-ProtectionStroke.Thickness = 1.8
-ProtectionStroke.Parent = ProtectionPanel
-
-local ProtectionPad = Instance.new("UIPadding")
-ProtectionPad.PaddingTop = UDim.new(0, 12)
-ProtectionPad.PaddingBottom = UDim.new(0, 12)
-ProtectionPad.PaddingLeft = UDim.new(0, 12)
-ProtectionPad.PaddingRight = UDim.new(0, 12)
-ProtectionPad.Parent = ProtectionPanel
-
-local ProtectionList = Instance.new("UIListLayout")
-ProtectionList.FillDirection = Enum.FillDirection.Vertical
-ProtectionList.HorizontalAlignment = Enum.HorizontalAlignment.Center
-ProtectionList.SortOrder = Enum.SortOrder.LayoutOrder
-ProtectionList.Padding = UDim.new(0, 10)
-ProtectionList.Parent = ProtectionPanel
-
-local ProtectionTitle = Instance.new("TextLabel")
-ProtectionTitle.Name = "ProtectionTitle"
-ProtectionTitle.LayoutOrder = 1
-ProtectionTitle.Size = UDim2.new(1, 0, 0, 32)
-ProtectionTitle.BackgroundTransparency = 1
-ProtectionTitle.Text = "Protection Settings"
-ProtectionTitle.AutoLocalize = false
-ProtectionTitle.Font = Enum.Font.GothamBold
-ProtectionTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
-ProtectionTitle.TextScaled = true
-ProtectionTitle.TextXAlignment = Enum.TextXAlignment.Left
-ProtectionTitle.ZIndex = 5
-ProtectionTitle.Parent = ProtectionPanel
-Instance.new("UIStroke", ProtectionTitle).Thickness = 2
-
--- Anti-Fling включён по умолчанию, как в исходном скрипте
-local _, AntiFlingSwitch, AntiFlingKnob = makeSwitchRow(ProtectionPanel, "AntiFling", "Anti-Fling", 2, true)
 
 -- === Компактная плашка для возврата GUI по клику ===
 local MiniPill = Instance.new("TextButton")
@@ -3569,9 +3507,7 @@ local function isInteractiveDragBlock(inst: Instance?): boolean
 	if inst == AvoidMurdererSwitch or inst:IsDescendantOf(AvoidMurdererSwitch) then return true end
 	if inst == EspSnowTokenSwitch or inst:IsDescendantOf(EspSnowTokenSwitch) then return true end
 	if inst == CoinTracerSwitch or inst:IsDescendantOf(CoinTracerSwitch) then return true end
-	if inst == FarmTabBtn or inst == EspTabBtn or inst == ProtectionTabBtn then return true end
-	if inst == AntiFlingSwitch or inst:IsDescendantOf(AntiFlingSwitch) then return true end
-	if inst == ProtectionPanel or inst:IsDescendantOf(ProtectionPanel) then return true end
+	if inst == FarmTabBtn or inst == EspTabBtn then return true end
 	if inst == FarmPanel or inst:IsDescendantOf(FarmPanel) then return true end
 	if inst == EspPanel or inst:IsDescendantOf(EspPanel) then return true end
 	if inst == CloseBtn or inst == MinimizeBtn then return true end
@@ -3619,118 +3555,10 @@ local EndedConn = UserInputService.InputEnded:Connect(function(input)
 	end
 end)
 
--- === Protection: Anti-Fling (ограничение импульсов, вращения и веса персонажа) ===
--- Одна таблица вместо отдельных локальных переменных (лимит 200 локальных на функцию)
-local AntiFling = {
-	enabled = true,
-	MAX_HORIZONTAL = 60,   -- макс. горизонтальная скорость частей (studs/s)
-	MAX_UP = 80,           -- макс. скорость вверх
-	MAX_ANGULAR = 15,      -- макс. угловая скорость (rad/s)
-	HEAVY = PhysicalProperties.new(100, 0.3, 0.5), -- тяжёлый персонаж: толчки почти не двигают
-	LIGHT = PhysicalProperties.new(0.7, 0.3, 0.5), -- стандартный пластик
-	conns = {},
-	charConn = nil,
-	descConn = nil,
-}
-
-function AntiFling.clampPart(part: BasePart)
-	local v = part.AssemblyLinearVelocity
-	local h = Vector3.new(v.X, 0, v.Z)
-	local vy = v.Y
-	local changed = false
-
-	if h.Magnitude > AntiFling.MAX_HORIZONTAL then
-		h = h.Unit * AntiFling.MAX_HORIZONTAL
-		changed = true
-	end
-	if vy > AntiFling.MAX_UP then
-		vy = AntiFling.MAX_UP
-		changed = true
-	end
-	if changed then
-		part.AssemblyLinearVelocity = Vector3.new(h.X, vy, h.Z)
-	end
-
-	local w = part.AssemblyAngularVelocity
-	if w.Magnitude > AntiFling.MAX_ANGULAR then
-		part.AssemblyAngularVelocity = w.Unit * AntiFling.MAX_ANGULAR
-	end
-end
-
-function AntiFling.setWeight(heavy: boolean)
-	local char = player.Character
-	if not char then return end
-	for _, d in ipairs(char:GetDescendants()) do
-		if d:IsA("BasePart") then
-			d.CustomPhysicalProperties = heavy and AntiFling.HEAVY or AntiFling.LIGHT
-		end
-	end
-end
-
-function AntiFling.onCharacterAdded(char: Model)
-	task.wait()
-	if isClosed then return end
-	AntiFling.setWeight(AntiFling.enabled)
-	if AntiFling.descConn then AntiFling.descConn:Disconnect() end
-	AntiFling.descConn = char.DescendantAdded:Connect(function(d)
-		if d:IsA("BasePart") and AntiFling.enabled then
-			d.CustomPhysicalProperties = AntiFling.HEAVY
-		end
-	end)
-end
-
-function AntiFling.setEnabled(on: boolean)
-	AntiFling.enabled = on
-	AntiFling.setWeight(on)
-	setSwitchVisual(AntiFlingSwitch, AntiFlingKnob, on)
-end
-
-function AntiFling.toggle()
-	playUiSound(ClickSound)
-	AntiFling.setEnabled(not AntiFling.enabled)
-end
-
--- Срезаем импульсы до физического шага (Stepped), иначе персонаж успеет сдвинуться
-table.insert(AntiFling.conns, RunService.Stepped:Connect(function()
-	if not AntiFling.enabled or isClosed then return end
-	local char = player.Character
-	if not char then return end
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") and not part.Anchored then
-			AntiFling.clampPart(part)
-		end
-	end
-end))
-
-AntiFling.charConn = player.CharacterAdded:Connect(AntiFling.onCharacterAdded)
-if player.Character then
-	task.spawn(AntiFling.onCharacterAdded, player.Character)
-end
-
--- Клавиша RightControl переключает Anti-Fling
-table.insert(AntiFling.conns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if not gameProcessed and input.KeyCode == Enum.KeyCode.RightControl then
-		AntiFling.setEnabled(not AntiFling.enabled)
-	end
-end))
-
-AntiFlingSwitch.Activated:Connect(function()
-	AntiFling.toggle()
-end)
-
--- Применяем начальное состояние (включено)
-AntiFling.setEnabled(true)
-
 local function shutdown()
 	if isClosed then return end
 	isClosed = true; autoFarmEnabled = false; dragging = false; dragTarget = nil; slidingSpeed = false
 	espSnowTokenEnabled = false; espTracerEnabled = false
-	AntiFling.enabled = false
-	for _, c in ipairs(AntiFling.conns) do c:Disconnect() end
-	table.clear(AntiFling.conns)
-	if AntiFling.charConn then AntiFling.charConn:Disconnect() end
-	if AntiFling.descConn then AntiFling.descConn:Disconnect() end
-	AntiFling.setWeight(false)
 	RoleEsp.Murderer = false; RoleEsp.Sheriff = false; RoleEsp.Hero = false; RoleEsp.Innocent = false
 	RoleEsp.clear()
 	clearEspHighlights()
