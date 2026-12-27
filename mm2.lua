@@ -3708,6 +3708,7 @@ end)
 -- === Сворачивание в плашку и возврат по клику ===
 local dragging = false
 local dragTarget: GuiObject? = nil
+local dragInput: InputObject? = nil
 local dragStart = Vector3.zero
 local startPos = UDim2.new()
 local pillDragged = false
@@ -3749,6 +3750,7 @@ MinimizeBtn.Activated:Connect(function()
 	if isClosed then return end
 	dragging = false
 	dragTarget = nil
+	dragInput = nil
 	playUiSound(ClickSound)
 	MiniPill.Position = UDim2.fromScale(0.5, 0.15)
 	closeWindowAnimated(function()
@@ -3872,7 +3874,7 @@ local RespawnConn = player.CharacterAdded:Connect(function(newChar)
 	syncLiveStateNow(false)
 end)
 
--- === Перетаскивание GUI и плашки (Android/Delta touch) ===
+-- === Перетаскивание GUI и плашки (Android/Delta touch, учёт dragInput) ===
 local function isInteractiveDragBlock(inst: Instance?): boolean
 	if not inst then return false end
 	if inst == SliderTrack or inst:IsDescendantOf(SliderTrack) then return true end
@@ -3885,27 +3887,40 @@ local function isInteractiveDragBlock(inst: Instance?): boolean
 	if inst == CoinTracerSwitch or inst:IsDescendantOf(CoinTracerSwitch) then return true end
 	if inst == FarmTabBtn or inst == EspTabBtn or inst == ProtectionTabBtn or inst == FlingTabBtn then return true end
 	if inst == AntiFlingSwitch or inst:IsDescendantOf(AntiFlingSwitch) then return true end
-	if inst == ProtectionPanel or inst:IsDescendantOf(ProtectionPanel) then return true end
-	if inst == FarmPanel or inst:IsDescendantOf(FarmPanel) then return true end
-	if inst == EspPanel or inst:IsDescendantOf(EspPanel) then return true end
+	if inst == MethodHeader or inst:IsDescendantOf(MethodBody) then return true end
 	if inst == CloseBtn or inst == MinimizeBtn then return true end
+	if inst:IsA("ScrollingFrame") then return true end
 	return false
 end
 
+local function beginDragOn(guiObj: GuiObject, target: GuiObject, input: InputObject)
+	if dragging or isClosed then return end
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+	if target == Window and isInteractiveDragBlock(guiObj) then return end
+
+	dragging = true
+	dragTarget = target
+	dragInput = input
+	dragStart = input.Position
+	startPos = target.Position
+	if target == MiniPill then pillDragged = false end
+end
+
 local function attachDrag(guiObj: GuiObject, target: GuiObject)
+	guiObj.Active = true
 	guiObj.InputBegan:Connect(function(input)
-		if dragging or isClosed then return end
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			if target == Window and isInteractiveDragBlock(guiObj) then return end
-			dragging = true; dragTarget = target; dragStart = input.Position; startPos = target.Position
-			if target == MiniPill then pillDragged = false end
-		end
+		beginDragOn(guiObj, target, input)
 	end)
 end
 
 attachDrag(Window, Window)
+attachDrag(TitleLabel, Window)
 for _, desc in ipairs(Window:GetDescendants()) do
-	if desc:IsA("GuiObject") and not isInteractiveDragBlock(desc) then attachDrag(desc, Window) end
+	if desc:IsA("GuiObject") and desc ~= MiniPill and not desc:IsDescendantOf(MiniPill) and not isInteractiveDragBlock(desc) then
+		attachDrag(desc, Window)
+	end
 end
 attachDrag(MiniPill, MiniPill)
 
@@ -3915,21 +3930,34 @@ local ChangedConn = UserInputService.InputChanged:Connect(function(input)
 		updateSpeedFromInput(input.Position.X)
 		return
 	end
-	if slidingTeleportSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
+	if slidingTeleportSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 		updateTeleportSpeedFromInput(input.Position.X)
 		return
 	end
-	if dragging and dragTarget and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
-		local delta = input.Position - dragStart
-		if dragTarget == MiniPill and delta.Magnitude > 8 then pillDragged = true end
-		dragTarget.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+	if dragging and dragTarget and input == dragInput then
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = input.Position - dragStart
+			if dragTarget == MiniPill and delta.Magnitude > 8 then pillDragged = true end
+			dragTarget.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
 	end
 end)
 
 local EndedConn = UserInputService.InputEnded:Connect(function(input)
 	FarmPanel.ScrollingEnabled = true
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		dragging = false; dragTarget = nil; slidingSpeed = false; slidingTeleportSpeed = false
+	if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if input == dragInput then
+			dragging = false
+			dragTarget = nil
+			dragInput = nil
+		end
+		slidingSpeed = false
+		slidingTeleportSpeed = false
 	end
 end)
 
@@ -4033,7 +4061,7 @@ AntiFling.setEnabled(true)
 
 local function shutdown()
 	if isClosed then return end
-	isClosed = true; autoFarmEnabled = false; dragging = false; dragTarget = nil; slidingSpeed = false
+	isClosed = true; autoFarmEnabled = false; dragging = false; dragTarget = nil; dragInput = nil; slidingSpeed = false
 	espSnowTokenEnabled = false; espTracerEnabled = false
 	KillAll.Enabled = false; KillAll.RunId += 1
 	KillAll:StopLoop()
