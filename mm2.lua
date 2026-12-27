@@ -2997,4 +2997,779 @@ local function startAutoFarm()
 			if reached and roundEpoch == lastEpochSeen then
 				local exp = os.clock() + CONFIG.CoinBlacklistTTL
 				collectedCoins[targetCoin] = exp
-				local visual, _ = resolveCoi
+				local visual, _ = resolveCoinTarget(targetCoin)
+				if visual then collectedCoins[visual] = exp end
+				clusterAnchor = targetPos
+			end
+		end
+
+		if myRun == farmRunId or not autoFarmEnabled then cleanupFlightState(player.Character) end
+	end)
+end
+
+-- ===================== FARM METHOD (аккордеон) =====================
+local function updateMethodUI()
+	MethodHeader.Text = ("Farm method: %s  [%s]"):format(farmMethod, MethodBody.Visible and "-" or "+")
+	for name, b in pairs(MethodButtons) do
+		b.BackgroundColor3 = (name == farmMethod) and METHOD_ACTIVE_COLOR or METHOD_INACTIVE_COLOR
+	end
+end
+
+local function setFarmMethod(name: string)
+	if farmMethod == name then return end
+	local wasRunning = autoFarmEnabled
+	if wasRunning then stopAutoFarm("Status: Switching method...") end
+	farmMethod = name
+	if name == "Teleport" then
+		if not (manualAnchorCFrame or autoAnchorCFrame) then anchorSearchDone = false end
+		searchFountainAnchor()
+	end
+	updateMethodUI()
+	if wasRunning then startAutoFarm() end
+end
+
+MethodHeader.Activated:Connect(function()
+	playUiSound(ClickSound)
+	MethodBody.Visible = not MethodBody.Visible
+	updateMethodUI()
+end)
+
+for name, b in pairs(MethodButtons) do
+	b.Activated:Connect(function()
+		playUiSound(ClickSound)
+		setFarmMethod(name)
+	end)
+end
+
+SetAnchorBtn.Activated:Connect(function()
+	playUiSound(ClickSound)
+	local c = player.Character
+	local h = c and c:FindFirstChild("HumanoidRootPart")
+	if h and isAliveCharacter(c) then
+		-- Ставим якорь на пол под игроком (лицом по текущему взгляду, без наклона)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { c }
+		local hit = workspace:Raycast(h.Position, Vector3.new(0, -20, 0), params)
+		local floorY = hit and hit.Position.Y or (h.Position.Y - 3)
+		local pos = Vector3.new(h.Position.X, floorY + 3.2, h.Position.Z)
+		local look = h.CFrame.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		if flat.Magnitude < 0.01 then flat = Vector3.new(0, 0, -1) end
+		manualAnchorCFrame = CFrame.lookAt(pos, pos + flat.Unit)
+		SetAnchorBtn.Text = "Anchor set (manual)"
+	end
+end)
+
+updateMethodUI()
+
+-- ===================== SHOOT MURDERER (bag full) =====================
+local ShootConfig = {
+	ShotCooldown = 0.75,
+	MaxShotDistance = 10000,
+	MinLeadTime = 0.02,
+	MaxLeadTime = 0.6,
+	ExtraLead = 0.03,
+	SampleWindow = 0.3,
+	TeleportJump = 100,
+	TeleportSettle = 0.15,
+}
+
+local lastShotT = 0
+local shootingBusy = false
+local shootDataConn: RBXScriptConnection? = nil
+local shootEnabled = false
+local shootRunId = 0
+
+local function getChar() return LocalPlayer.Character end
+local function getHum() local c = getChar(); return c and c:FindFirstChildOfClass("Humanoid") end
+local function getRoot() local c = getChar(); return c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChildWhichIsA("BasePart")) end
+local function isCharAlive(c) if not c or not c.Parent then return false end; local h = c:FindFirstChildOfClass("Humanoid"); return h ~= nil and h.Health > 0 end
+local function isMurdererRole(role) if type(role) ~= "string" then return false end; local r = string.lower(role); return r == "murderer" or r == "murder" or r == "killer" end
+local function isDeadEntry(entry) return type(entry) == "table" and (entry.Dead == true or entry.IsDead == true or entry.Eliminated == true) end
+
+local function upsertRoundEntry(keyOrPlr, data)
+	if type(data) ~= "table" then return end
+	local plr, keyName = nil, nil
+	if typeof(keyOrPlr) == "Instance" and keyOrPlr:IsA("Player") then
+		plr = keyOrPlr; keyName = keyOrPlr.Name
+	elseif type(keyOrPlr) == "number" then
+		for _, p in ipairs(Players:GetPlayers()) do if p.UserId == keyOrPlr then plr = p; keyName = p.Name; break end end
+	elseif type(keyOrPlr) == "string" then
+		keyName = keyOrPlr; plr = Players:FindFirstChild(keyOrPlr)
+	end
+	if not plr and type(data.UserId) == "number" then
+		for _, p in ipairs(Players:GetPlayers()) do if p.UserId == data.UserId then plr = p; break end end
+	end
+	if not plr and type(data.PlayerName) == "string" then plr = Players:FindFirstChild(data.PlayerName) end
+	if plr then keyName = plr.Name end
+	if not keyName or keyName == "" then return end
+	local ex = playerRoundData[keyName] or {}
+	for k, v in pairs(data) do ex[k] = v end
+	if plr then ex.Player = plr; ex.PlayerName = ex.PlayerName or plr.Name; ex.UserId = ex.UserId or plr.UserId end
+	playerRoundData[keyName] = ex
+end
+
+local function parseRoundPayload(payload)
+	if type(payload) ~= "table" then return end
+	if payload.Role ~= nil or payload.role ~= nil or payload.Dead ~= nil or payload.PlayerName ~= nil or payload.UserId ~= nil then
+		local m = table.clone(payload)
+		if m.Role == nil then m.Role = m.role end
+		upsertRoundEntry(m.PlayerName or m.Name or m.UserId, m)
+		return
+	end
+	for k, v in pairs(payload) do
+		if type(v) == "table" then
+			local m = table.clone(v)
+			if m.Role == nil then m.Role = m.role end
+			upsertRoundEntry(k, m)
+		end
+	end
+end
+
+task.spawn(function()
+	local rf = ReplicatedStorage:WaitForChild("Remotes", 15)
+	local gf = rf and rf:WaitForChild("Gameplay", 15)
+	local ev = gf and gf:WaitForChild("PlayerDataChanged", 15)
+	if isClosed then return end
+	if ev and ev:IsA("RemoteEvent") then
+		shootDataConn = ev.OnClientEvent:Connect(function(...)
+			local args = { ... }
+			if #args == 1 and type(args[1]) == "table" then
+				parseRoundPayload(args[1])
+			elseif #args >= 2 and type(args[2]) == "table" then
+				local m = table.clone(args[2])
+				if m.Role == nil then m.Role = m.role end
+				upsertRoundEntry(args[1], m)
+			else
+				for _, it in ipairs(args) do if type(it) == "table" then parseRoundPayload(it) end end
+			end
+		end)
+	end
+end)
+
+local function getMurdererChar()
+	for name, e in pairs(roundRolesCache) do
+		if isMurdererRole(e.Role) and not e.Dead then
+			local plr = Players:FindFirstChild(name)
+			if plr and plr ~= LocalPlayer and isCharAlive(plr.Character) then return plr.Character end
+		end
+	end
+	for name, e in pairs(playerRoundData) do
+		if isMurdererRole(e.Role) and not isDeadEntry(e) then
+			local plr = e.Player
+			if not plr and type(e.UserId) == "number" then
+				for _, p in ipairs(Players:GetPlayers()) do if p.UserId == e.UserId then plr = p; break end end
+			end
+			if not plr then plr = Players:FindFirstChild(e.PlayerName or name) end
+			if plr and plr ~= LocalPlayer and isCharAlive(plr.Character) then return plr.Character end
+		end
+	end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and isCharAlive(plr.Character) then
+			local bp = plr:FindFirstChild("Backpack")
+			if plr.Character:FindFirstChild("Knife") or (bp and bp:FindFirstChild("Knife")) then return plr.Character end
+		end
+	end
+	return nil
+end
+
+local Stats = game:GetService("Stats")
+local aimPart: BasePart? = nil
+local aimSamples: { { t: number, pos: Vector3 } } = {}
+local aimTeleportUntil = 0
+local murdererTrackConn: RBXScriptConnection? = nil
+
+local function getAimPart(mc: Model?): BasePart?
+	if not mc then return nil end
+	local p = mc:FindFirstChild("LowerTorso") or mc:FindFirstChild("Torso") or mc:FindFirstChild("HumanoidRootPart")
+	if p and p:IsA("BasePart") then return p end
+	return nil
+end
+
+local function getLatencySeconds(): number
+	local ms = 80
+	pcall(function() ms = Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+	return math.max(0, ms) / 1000
+end
+
+local function updateAimTrack()
+	local part = getAimPart(getMurdererChar())
+	if part ~= aimPart then aimPart = part; table.clear(aimSamples) end
+	if not part then return end
+	local now = os.clock()
+	local pos = part.Position
+	local last = aimSamples[#aimSamples]
+	if last and (pos - last.pos).Magnitude > ShootConfig.TeleportJump then
+		table.clear(aimSamples)
+		aimTeleportUntil = now + ShootConfig.TeleportSettle
+	end
+	table.insert(aimSamples, { t = now, pos = pos })
+	while #aimSamples > 2 and (now - aimSamples[1].t) > ShootConfig.SampleWindow do
+		table.remove(aimSamples, 1)
+	end
+end
+
+local function getAimPosition(part: BasePart): Vector3
+	local pos = part.Position
+	local now = os.clock()
+	if part ~= aimPart or now < aimTeleportUntil then return pos end
+	local n = #aimSamples
+	if n < 2 then return pos end
+	local a, b = aimSamples[1], aimSamples[n]
+	local span = b.t - a.t
+	if span < 0.05 or (now - b.t) > 0.2 then return pos end
+	local vel = (b.pos - a.pos) / span
+	local lead = math.clamp(getLatencySeconds() + ShootConfig.ExtraLead, ShootConfig.MinLeadTime, ShootConfig.MaxLeadTime)
+	return pos + vel * lead
+end
+
+local function murdererIsDead(): boolean
+	for _, e in pairs(roundRolesCache) do if isMurdererRole(e.Role) and e.Dead then return true end end
+	for _, e in pairs(playerRoundData) do if isMurdererRole(e.Role) and isDeadEntry(e) then return true end end
+	return false
+end
+
+local function ensureGunEquipped()
+	local c, h = getChar(), getHum()
+	if not c or not h or h.Health <= 0 then return nil end
+	local eq = c:FindFirstChild("Gun")
+	if eq and eq:IsA("Tool") then return eq end
+	local bp = LocalPlayer:FindFirstChild("Backpack")
+	local bg = bp and bp:FindFirstChild("Gun")
+	if not bg or not bg:IsA("Tool") then return nil end
+	h:EquipTool(bg)
+	local el = 0
+	while el < 0.45 do
+		eq = c:FindFirstChild("Gun")
+		if eq and eq:IsA("Tool") then return eq end
+		el += RunService.Heartbeat:Wait()
+	end
+	return c:FindFirstChild("Gun")
+end
+
+local function shootMurderer()
+	if shootingBusy then return false end
+	local now = os.clock()
+	if (now - lastShotT) < ShootConfig.ShotCooldown then return false end
+	shootingBusy = true
+	local ok, fired = pcall(function()
+		local gun = ensureGunEquipped()
+		if not (gun and gun:IsA("Tool")) then return false end
+		local rem = gun:FindFirstChild("Shoot", true)
+		if not (rem and rem:IsA("RemoteEvent")) then return false end
+		local mc = getMurdererChar()
+		local lt = getAimPart(mc)
+		local root = getRoot()
+		if not (lt and lt:IsA("BasePart") and root and isCharAlive(mc)) then return false end
+		local orig = lt.Position
+		if (orig - root.Position).Magnitude > ShootConfig.MaxShotDistance then return false end
+		local tgt = getAimPosition(lt)
+		lastShotT = os.clock()
+		local lookTarget = (tgt - orig).Magnitude > 0.001 and tgt or (orig + Vector3.new(0, 0, -1))
+		rem:FireServer(CFrame.lookAt(orig, lookTarget), CFrame.new(tgt))
+		return true
+	end)
+	shootingBusy = false
+	return ok and fired == true
+end
+
+local function setShootEnabled(on: boolean)
+	if isClosed then return end
+	shootEnabled = on
+	shootRunId += 1
+	local myRun = shootRunId
+	setSwitchVisual(ShootSwitch, ShootKnob, on)
+	if not on then
+		if murdererTrackConn then murdererTrackConn:Disconnect(); murdererTrackConn = nil end
+		table.clear(aimSamples)
+		return
+	end
+	if not murdererTrackConn then murdererTrackConn = RunService.Heartbeat:Connect(updateAimTrack) end
+	task.spawn(function()
+		while shootEnabled and myRun == shootRunId and not isClosed do
+			if isBagFull() and isCharAlive(getChar()) and not murdererIsDead() and os.clock() >= aimTeleportUntil then
+				shootMurderer()
+			end
+			task.wait(0.1)
+		end
+	end)
+end
+
+ShootSwitch.Activated:Connect(function()
+	playUiSound(ClickSound)
+	setShootEnabled(not shootEnabled)
+end)
+AutoFarmSwitch.Activated:Connect(function()
+	playUiSound(ClickSound)
+	if autoFarmEnabled then stopAutoFarm("Status: Stopped") else startAutoFarm() end
+end)
+
+-- === Auto Pick Gun (Farm): ищет GunDrop, телепортирует к персонажу и приваривает ===
+do
+	local PICK_GUN_NAME = "GunDrop"
+	local PICK_GUN_INTERVAL = 0.2
+
+	local pickGunEnabled = false
+	local pickGunRunId = 0
+	local pickGunWeld: WeldConstraint? = nil
+	local pickGunTarget: BasePart? = nil
+	local pickGunOrig: { CanCollide: boolean, Massless: boolean }? = nil
+
+	local _, PickGunSwitch, PickGunKnob = makeSwitchRow(FarmPanel, "AutoPickGun", "Auto Pick Gun", 9, false)
+
+	-- Имя карты может быть любым, поэтому ищем GunDrop по всему Workspace
+	local function findGunDrop(): BasePart?
+		local candidate = workspace:FindFirstChild(PICK_GUN_NAME, true)
+		if candidate and candidate:IsA("BasePart") then return candidate :: BasePart end
+		return nil
+	end
+
+	local function clearPickGun()
+		if pickGunWeld then pickGunWeld:Destroy(); pickGunWeld = nil end
+		if pickGunTarget and pickGunOrig then
+			pickGunTarget.CanCollide = pickGunOrig.CanCollide
+			pickGunTarget.Massless = pickGunOrig.Massless
+		end
+		pickGunTarget = nil
+		pickGunOrig = nil
+	end
+
+	local function attachGun(gun: BasePart, root: BasePart)
+		pickGunOrig = { CanCollide = gun.CanCollide, Massless = gun.Massless }
+		pickGunTarget = gun
+		gun.CanCollide = false
+		gun.Massless = true
+		gun.CFrame = root.CFrame
+		local weld = Instance.new("WeldConstraint")
+		weld.Part0 = root
+		weld.Part1 = gun
+		weld.Parent = gun
+		pickGunWeld = weld
+	end
+
+	local function runPickGun(myRun: number)
+		task.spawn(function()
+			while pickGunEnabled and myRun == pickGunRunId and not isClosed do
+				local char = player.Character
+				local root = char and char:FindFirstChild("HumanoidRootPart")
+				local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+				if root and root:IsA("BasePart") and humanoid and humanoid.Health > 0 then
+					-- Если персонаж сменился (респаун), старое крепление уже не годится
+					if pickGunWeld and pickGunWeld.Part0 ~= root then clearPickGun() end
+					-- Если подобранный ствол исчез из мира, ищем следующий
+					if pickGunTarget and not pickGunTarget:IsDescendantOf(workspace) then clearPickGun() end
+					if not pickGunTarget then
+						local gun = findGunDrop()
+						if gun then attachGun(gun, root :: BasePart) end
+					end
+				elseif pickGunTarget then
+					clearPickGun()
+				end
+				task.wait(PICK_GUN_INTERVAL)
+			end
+			if myRun == pickGunRunId then clearPickGun() end
+		end)
+	end
+
+	PickGunSwitch.Activated:Connect(function()
+		playUiSound(ClickSound)
+		pickGunEnabled = not pickGunEnabled
+		setSwitchVisual(PickGunSwitch, PickGunKnob, pickGunEnabled)
+		pickGunRunId += 1
+		if pickGunEnabled then
+			runPickGun(pickGunRunId)
+		else
+			clearPickGun()
+		end
+	end)
+end
+AvoidMurdererSwitch.Activated:Connect(function()
+	playUiSound(ClickSound)
+	avoidMurdererEnabled = not avoidMurdererEnabled
+	setSwitchVisual(AvoidMurdererSwitch, AvoidMurdererKnob, avoidMurdererEnabled)
+end)
+
+-- === Сворачивание в плашку и возврат по клику ===
+local dragging = false
+local dragTarget: GuiObject? = nil
+local dragStart = Vector3.zero
+local startPos = UDim2.new()
+local pillDragged = false
+
+-- === Плавные анимации открытия и закрытия окна (масштаб через UIScale) ===
+local WindowScale = Window:FindFirstChildOfClass("UIScale") :: UIScale
+local WINDOW_OPEN_INFO = TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+local WINDOW_CLOSE_INFO = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+local windowAnimId = 0
+
+local function openWindowAnimated()
+	windowAnimId += 1
+	Window.Visible = true
+	if WindowScale then
+		WindowScale.Scale = 0.85
+		TweenService:Create(WindowScale, WINDOW_OPEN_INFO, { Scale = 1 }):Play()
+	end
+end
+
+-- onDone вызывается только если за время анимации окно не открыли снова
+local function closeWindowAnimated(onDone: (() -> ())?)
+	windowAnimId += 1
+	local myId = windowAnimId
+	if not WindowScale then
+		Window.Visible = false
+		if onDone then onDone() end
+		return
+	end
+	local tw = TweenService:Create(WindowScale, WINDOW_CLOSE_INFO, { Scale = 0.85 })
+	tw.Completed:Connect(function(state)
+		if state == Enum.PlaybackState.Completed and myId == windowAnimId then
+			Window.Visible = false
+			if onDone then onDone() end
+		end
+	end)
+	tw:Play()
+end
+
+MinimizeBtn.Activated:Connect(function()
+	if isClosed then return end
+	dragging = false
+	dragTarget = nil
+	playUiSound(ClickSound)
+	MiniPill.Position = UDim2.fromScale(0.5, 0.15)
+	closeWindowAnimated(function()
+		if not isClosed then MiniPill.Visible = true end
+	end)
+end)
+
+MiniPill.Activated:Connect(function()
+	if isClosed or pillDragged then
+		pillDragged = false
+		return
+	end
+	MiniPill.Visible = false
+	openWindowAnimated()
+	playUiSound(ClickSound)
+end)
+
+-- === Ползунок Farm Speed ===
+local slidingSpeed = false
+
+local function updateSpeedFromInput(inputPosX: number)
+	FarmPanel.ScrollingEnabled = false
+	local absPos = SliderTrack.AbsolutePosition.X
+	local absSize = math.max(1, SliderTrack.AbsoluteSize.X)
+	local alpha = math.clamp((inputPosX - absPos) / absSize, 0, 1)
+	local raw = CONFIG.FarmSpeedMin + alpha * (CONFIG.FarmSpeedMax - CONFIG.FarmSpeedMin)
+	farmSpeed = math.clamp(math.floor(raw + 0.5), CONFIG.FarmSpeedMin, CONFIG.FarmSpeedMax)
+	SliderFill.Size = UDim2.new((farmSpeed - CONFIG.FarmSpeedMin) / (CONFIG.FarmSpeedMax - CONFIG.FarmSpeedMin), 0, 1, 0)
+	SpeedHeader.Text = ("Farm Speed: %d studs/s"):format(farmSpeed)
+end
+
+SliderTrack.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		slidingSpeed = true
+		updateSpeedFromInput(input.Position.X)
+	end
+end)
+
+-- === Прореженный скан мардера, кэша, Snow Token ESP, Tracer ESP и авто-состояния ===
+local lastPruneTime = 0
+local lastMurdererScan = 0
+local lastLiveStateCheck = 0
+local lastEspRefresh = 0
+local LiveSyncConn = RunService.Heartbeat:Connect(function()
+	if isClosed then return end
+	local now = os.clock()
+	if now - lastMurdererScan >= CONFIG.MurdererScanInterval then lastMurdererScan = now; refreshMurdererPositions() end
+	if now - lastLiveStateCheck >= CONFIG.LiveStateCheckInterval then lastLiveStateCheck = now; syncLiveStateNow(false) end
+	if espSnowTokenEnabled and (now - lastEspRefresh >= 0.25) then
+		lastEspRefresh = now
+		refreshSnowTokenEsp()
+	end
+	if (RoleEsp.Murderer or RoleEsp.Sheriff or RoleEsp.Hero or RoleEsp.Innocent) and (now - RoleEsp.lastRefresh >= 0.15) then
+		RoleEsp.lastRefresh = now
+		RoleEsp.refresh()
+	end
+	if espTracerEnabled then
+		refreshTracerEsp()
+	end
+	if now - lastPruneTime >= 0.5 then
+		lastPruneTime = now
+		pruneExpiredRoles(now)
+		for inst, exp in pairs(collectedCoins) do
+			if typeof(inst) ~= "Instance" or not inst.Parent or now >= exp then collectedCoins[inst] = nil end
+		end
+	end
+	if cachedCoinContainer and not isValidCoinContainer(cachedCoinContainer) then
+		cachedCoinContainer = nil; activeCoinContainerRef = nil; roundActive = false
+		invalidateFarmSession("Status: CoinContainer removed — waiting")
+	end
+end)
+
+local WorkspaceAddedConn = workspace.DescendantAdded:Connect(function(desc)
+	if not isClosed and desc.Name == "CoinContainer" then
+		bindCoinContainer(desc)
+		syncLiveStateNow(false)
+		if espSnowTokenEnabled then refreshSnowTokenEsp() end
+	end
+end)
+
+local InvConn: RBXScriptConnection? = nil
+local invEventInst = InventoryRemotes and InventoryRemotes:FindFirstChild("InventoryDataChanged")
+if invEventInst then
+	if invEventInst:IsA("BindableEvent") then
+		InvConn = invEventInst.Event:Connect(function(_, changedItem) if changedItem == CurrencyName or changedItem == nil then UpdateCurrencyLabels() end end)
+	elseif invEventInst:IsA("RemoteEvent") then
+		InvConn = invEventInst.OnClientEvent:Connect(function(_, changedItem) if changedItem == CurrencyName or changedItem == nil then UpdateCurrencyLabels() end end)
+	end
+end
+
+local CoinCollectedConn = CoinCollectedRemote and CoinCollectedRemote:IsA("RemoteEvent")
+	and CoinCollectedRemote.OnClientEvent:Connect(function(bagId, currentCoins, maxCoins, _)
+		local prevCoins = currentBagCoins
+		local newCoins = tonumber(currentCoins) or prevCoins
+		local delta = newCoins - prevCoins
+		SetBagCount(newCoins, maxCoins)
+		if delta > 0 then showCoinToast(delta) end
+		if bagId and type(currentCoins) == "number" and type(maxCoins) == "number" and maxCoins > 0 and currentCoins >= maxCoins then
+			BagCaption.Text = "FULL!"
+			-- Auto Farm остаётся включённым при полной сумке (см. цикл startAutoFarm)
+		end
+	end) or nil
+
+local CoinsStartedConn = CoinsStartedRemote and CoinsStartedRemote:IsA("RemoteEvent")
+	and CoinsStartedRemote.OnClientEvent:Connect(function(bagsData)
+		resetRoundState(nil, true)
+		hasReceivedRoleData = true
+		roundActive = true
+		if type(bagsData) == "table" then
+			for _, info in pairs(bagsData) do
+				if type(info) == "table" and type(info.Max) == "number" and info.Max > 0 then bagMax = info.Max; break end
+			end
+		end
+		SetBagCount(0, bagMax)
+		syncLiveStateNow(false)
+	end) or nil
+
+local RespawnConn = player.CharacterAdded:Connect(function(newChar)
+	cleanupFlightState(newChar)
+	teleportReturnCFrame = nil
+	if autoFarmEnabled then invalidateFarmSession("Status: Respawned — checking round") end
+	syncLiveStateNow(false)
+end)
+
+-- === Перетаскивание GUI и плашки (Android/Delta touch) ===
+local function isInteractiveDragBlock(inst: Instance?): boolean
+	if not inst then return false end
+	if inst == SliderTrack or inst:IsDescendantOf(SliderTrack) then return true end
+	if inst == TeleportSliderTrack or inst:IsDescendantOf(TeleportSliderTrack) then return true end
+	if inst == ShootSwitch or inst:IsDescendantOf(ShootSwitch) then return true end
+	if inst == AutoFarmSwitch or inst:IsDescendantOf(AutoFarmSwitch) then return true end
+	if inst == AvoidMurdererSwitch or inst:IsDescendantOf(AvoidMurdererSwitch) then return true end
+	if inst == EspSnowTokenSwitch or inst:IsDescendantOf(EspSnowTokenSwitch) then return true end
+	if inst == CoinTracerSwitch or inst:IsDescendantOf(CoinTracerSwitch) then return true end
+	if inst == FarmTabBtn or inst == EspTabBtn or inst == ProtectionTabBtn then return true end
+	if inst == AntiFlingSwitch or inst:IsDescendantOf(AntiFlingSwitch) then return true end
+	if inst == ProtectionPanel or inst:IsDescendantOf(ProtectionPanel) then return true end
+	if inst == FarmPanel or inst:IsDescendantOf(FarmPanel) then return true end
+	if inst == EspPanel or inst:IsDescendantOf(EspPanel) then return true end
+	if inst == CloseBtn or inst == MinimizeBtn then return true end
+	return false
+end
+
+local function attachDrag(guiObj: GuiObject, target: GuiObject)
+	guiObj.InputBegan:Connect(function(input)
+		if dragging or isClosed then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if target == Window and isInteractiveDragBlock(guiObj) then return end
+			dragging = true; dragTarget = target; dragStart = input.Position; startPos = target.Position
+			if target == MiniPill then pillDragged = false end
+		end
+	end)
+end
+
+attachDrag(Window, Window)
+for _, desc in ipairs(Window:GetDescendants()) do
+	if desc:IsA("GuiObject") and not isInteractiveDragBlock(desc) then attachDrag(desc, Window) end
+end
+attachDrag(MiniPill, MiniPill)
+
+local ChangedConn = UserInputService.InputChanged:Connect(function(input)
+	if isClosed then return end
+	if slidingSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		updateSpeedFromInput(input.Position.X)
+		return
+	end
+	if slidingTeleportSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		updateTeleportSpeedFromInput(input.Position.X)
+		return
+	end
+	if dragging and dragTarget and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local delta = input.Position - dragStart
+		if dragTarget == MiniPill and delta.Magnitude > 8 then pillDragged = true end
+		dragTarget.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+	end
+end)
+
+local EndedConn = UserInputService.InputEnded:Connect(function(input)
+	FarmPanel.ScrollingEnabled = true
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = false; dragTarget = nil; slidingSpeed = false; slidingTeleportSpeed = false
+	end
+end)
+
+-- === Protection: Anti-Fling (ограничение импульсов, вращения и веса персонажа) ===
+-- Одна таблица вместо отдельных локальных переменных (лимит 200 локальных на функцию)
+local AntiFling = {
+	enabled = true,
+	MAX_HORIZONTAL = 60,   -- макс. горизонтальная скорость частей (studs/s)
+	MAX_UP = 80,           -- макс. скорость вверх
+	MAX_ANGULAR = 15,      -- макс. угловая скорость (rad/s)
+	HEAVY = PhysicalProperties.new(100, 0.3, 0.5), -- тяжёлый персонаж: толчки почти не двигают
+	LIGHT = PhysicalProperties.new(0.7, 0.3, 0.5), -- стандартный пластик
+	conns = {},
+	charConn = nil,
+	descConn = nil,
+}
+
+function AntiFling.clampPart(part: BasePart)
+	local v = part.AssemblyLinearVelocity
+	local h = Vector3.new(v.X, 0, v.Z)
+	local vy = v.Y
+	local changed = false
+
+	if h.Magnitude > AntiFling.MAX_HORIZONTAL then
+		h = h.Unit * AntiFling.MAX_HORIZONTAL
+		changed = true
+	end
+	if vy > AntiFling.MAX_UP then
+		vy = AntiFling.MAX_UP
+		changed = true
+	end
+	if changed then
+		part.AssemblyLinearVelocity = Vector3.new(h.X, vy, h.Z)
+	end
+
+	local w = part.AssemblyAngularVelocity
+	if w.Magnitude > AntiFling.MAX_ANGULAR then
+		part.AssemblyAngularVelocity = w.Unit * AntiFling.MAX_ANGULAR
+	end
+end
+
+function AntiFling.setWeight(heavy: boolean)
+	local char = player.Character
+	if not char then return end
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") then
+			d.CustomPhysicalProperties = heavy and AntiFling.HEAVY or AntiFling.LIGHT
+		end
+	end
+end
+
+function AntiFling.onCharacterAdded(char: Model)
+	task.wait()
+	if isClosed then return end
+	AntiFling.setWeight(AntiFling.enabled)
+	if AntiFling.descConn then AntiFling.descConn:Disconnect() end
+	AntiFling.descConn = char.DescendantAdded:Connect(function(d)
+		if d:IsA("BasePart") and AntiFling.enabled then
+			d.CustomPhysicalProperties = AntiFling.HEAVY
+		end
+	end)
+end
+
+function AntiFling.setEnabled(on: boolean)
+	AntiFling.enabled = on
+	AntiFling.setWeight(on)
+	setSwitchVisual(AntiFlingSwitch, AntiFlingKnob, on)
+end
+
+function AntiFling.toggle()
+	playUiSound(ClickSound)
+	AntiFling.setEnabled(not AntiFling.enabled)
+end
+
+-- Срезаем импульсы до физического шага (Stepped), иначе персонаж успеет сдвинуться
+table.insert(AntiFling.conns, RunService.Stepped:Connect(function()
+	if not AntiFling.enabled or isClosed then return end
+	local char = player.Character
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") and not part.Anchored then
+			AntiFling.clampPart(part)
+		end
+	end
+end))
+
+AntiFling.charConn = player.CharacterAdded:Connect(AntiFling.onCharacterAdded)
+if player.Character then
+	task.spawn(AntiFling.onCharacterAdded, player.Character)
+end
+
+-- Клавиша RightControl переключает Anti-Fling
+table.insert(AntiFling.conns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if not gameProcessed and input.KeyCode == Enum.KeyCode.RightControl then
+		AntiFling.setEnabled(not AntiFling.enabled)
+	end
+end))
+
+AntiFlingSwitch.Activated:Connect(function()
+	AntiFling.toggle()
+end)
+
+-- Применяем начальное состояние (включено)
+AntiFling.setEnabled(true)
+
+local function shutdown()
+	if isClosed then return end
+	isClosed = true; autoFarmEnabled = false; dragging = false; dragTarget = nil; slidingSpeed = false
+	espSnowTokenEnabled = false; espTracerEnabled = false
+	AntiFling.enabled = false
+	for _, c in ipairs(AntiFling.conns) do c:Disconnect() end
+	table.clear(AntiFling.conns)
+	if AntiFling.charConn then AntiFling.charConn:Disconnect() end
+	if AntiFling.descConn then AntiFling.descConn:Disconnect() end
+	AntiFling.setWeight(false)
+	RoleEsp.Murderer = false; RoleEsp.Sheriff = false; RoleEsp.Hero = false; RoleEsp.Innocent = false
+	RoleEsp.clear()
+	clearEspHighlights()
+	clearTracerEsp()
+	shootEnabled = false; shootRunId += 1
+	if shootDataConn then shootDataConn:Disconnect(); shootDataConn = nil end
+	if murdererTrackConn then murdererTrackConn:Disconnect(); murdererTrackConn = nil end
+	farmRunId += 1; farmSessionId += 1
+	cleanupFlightState(player.Character)
+	if containerRemovingConn then containerRemovingConn:Disconnect(); containerRemovingConn = nil end
+	for _, c in ipairs(roundConnections) do c:Disconnect() end
+	table.clear(roundConnections)
+	for plr in pairs(playerDynamicConns) do clearPlayerDynamicWatch(plr) end
+	if LiveSyncConn then LiveSyncConn:Disconnect() end
+	if WorkspaceAddedConn then WorkspaceAddedConn:Disconnect() end
+	if InvConn then InvConn:Disconnect() end
+	if CoinCollectedConn then CoinCollectedConn:Disconnect() end
+	if CoinsStartedConn then CoinsStartedConn:Disconnect() end
+	if RespawnConn then RespawnConn:Disconnect() end
+	if ChangedConn then ChangedConn:Disconnect() end
+	if EndedConn then EndedConn:Disconnect() end
+	if ClickSound then ClickSound:Destroy() end
+	if MiniPill and MiniPill.Parent then MiniPill:Destroy() end
+end
+
+CloseBtn.Activated:Connect(function()
+	if isClosed then return end
+	playUiSound(ClickSound)
+	closeWindowAnimated(function()
+		shutdown()
+		if ScreenGui and ScreenGui.Parent then ScreenGui:Destroy() end
+	end)
+end)
+ScreenGui.Destroying:Connect(shutdown)
+
+syncLiveStateNow(false)
+selectTab("Farm")
+openWindowAnimated()
+playUiSound(ClickSound)
+end
+
+startMM2Logic()
