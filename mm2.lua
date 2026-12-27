@@ -1,4 +1,4 @@
--- Окно Christmas2026 + счётчик Snow Token + счётчик сумки + AutoFarm MM2 + Snow Token ESP + Tracer ESP
+-- Окно Christmas2026 + счётчик Snow Token + счётчик сумки + AutoFarm MM2 + Snow Token ESP + Tracer ESP + Fling Sheriff/Murderer (Orbit)
 -- Executor: Delta (Android)
 
 local Players = game:GetService("Players")
@@ -377,7 +377,7 @@ MinimizeBtn.Font = Enum.Font.GothamBold
 MinimizeBtn.TextScaled = true
 MinimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 MinimizeBtn.BorderSizePixel = 0
-MinimizeBtn.ZIndex = 5
+MinimizeBtn.ZIndex = 12
 MinimizeBtn.Parent = Window
 Instance.new("UICorner", MinimizeBtn).CornerRadius = UDim.new(0, 12)
 
@@ -397,7 +397,7 @@ CloseBtn.Font = Enum.Font.GothamBold
 CloseBtn.TextScaled = true
 CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 CloseBtn.BorderSizePixel = 0
-CloseBtn.ZIndex = 5
+CloseBtn.ZIndex = 12
 CloseBtn.Parent = Window
 Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 12)
 
@@ -1063,6 +1063,96 @@ Instance.new("UIStroke", ProtectionTitle).Thickness = 2
 
 local _, AntiFlingSwitch, AntiFlingKnob = makeSwitchRow(ProtectionPanel, "AntiFling", "Anti-Fling", 2, true)
 
+-- === Страница вкладки Fling ===
+local FlingPanel = Instance.new("Frame")
+FlingPanel.Name = "FlingPanel"
+FlingPanel.Position = UDim2.fromScale(0.02, 0.15)
+FlingPanel.Size = UDim2.fromScale(0.96, 0.80)
+FlingPanel.BackgroundColor3 = BAR_COLOR
+FlingPanel.BackgroundTransparency = 0.12
+FlingPanel.BorderSizePixel = 0
+FlingPanel.ZIndex = 4
+FlingPanel.Parent = FlingTab
+Instance.new("UICorner", FlingPanel).CornerRadius = UDim.new(0, 12)
+
+local FlingStroke = Instance.new("UIStroke")
+FlingStroke.Color = Color3.fromRGB(48, 76, 108)
+FlingStroke.Thickness = 1.8
+FlingStroke.Parent = FlingPanel
+
+local FlingPad = Instance.new("UIPadding")
+FlingPad.PaddingTop = UDim.new(0, 12)
+FlingPad.PaddingBottom = UDim.new(0, 12)
+FlingPad.PaddingLeft = UDim.new(0, 12)
+FlingPad.PaddingRight = UDim.new(0, 12)
+FlingPad.Parent = FlingPanel
+
+local FlingList = Instance.new("UIListLayout")
+FlingList.FillDirection = Enum.FillDirection.Vertical
+FlingList.HorizontalAlignment = Enum.HorizontalAlignment.Center
+FlingList.SortOrder = Enum.SortOrder.LayoutOrder
+FlingList.Padding = UDim.new(0, 12)
+FlingList.Parent = FlingPanel
+
+local FlingTitle = Instance.new("TextLabel")
+FlingTitle.Name = "FlingTitle"
+FlingTitle.LayoutOrder = 1
+FlingTitle.Size = UDim2.new(1, 0, 0, 32)
+FlingTitle.BackgroundTransparency = 1
+FlingTitle.Text = "Fling Settings"
+FlingTitle.AutoLocalize = false
+FlingTitle.Font = Enum.Font.GothamBold
+FlingTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+FlingTitle.TextScaled = true
+FlingTitle.TextXAlignment = Enum.TextXAlignment.Left
+FlingTitle.ZIndex = 5
+FlingTitle.Parent = FlingPanel
+Instance.new("UIStroke", FlingTitle).Thickness = 2
+
+local function makeRectFlingButton(name: string, text: string, order: number, bg: Color3): TextButton
+	local btn = Instance.new("TextButton")
+	btn.Name = name
+	btn.LayoutOrder = order
+	btn.Size = UDim2.new(1, 0, 0, 46)
+	btn.Text = text
+	btn.AutoLocalize = false
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.TextScaled = true
+	btn.AutoButtonColor = false
+	btn.BorderSizePixel = 0
+	btn.ZIndex = 5
+	btn.Parent = FlingPanel
+	btn.Font = Enum.Font.GothamBold
+	btn.BackgroundColor3 = bg
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+	local st = Instance.new("UIStroke")
+	st.Color = Color3.fromRGB(36, 56, 78)
+	st.Thickness = 1.8
+	st.Parent = btn
+	local ts = Instance.new("UIStroke")
+	ts.Thickness = 1.5
+	ts.Parent = btn
+	return btn
+end
+
+local FlingSheriffBtn = makeRectFlingButton("FlingSheriffBtn", "Fling Sheriff", 2, Color3.fromRGB(64, 112, 152))
+local FlingMurdererBtn = makeRectFlingButton("FlingMurdererBtn", "Fling Murderer", 3, Color3.fromRGB(165, 62, 68))
+
+local FlingStatusLabel = Instance.new("TextLabel")
+FlingStatusLabel.Name = "FlingStatusLabel"
+FlingStatusLabel.LayoutOrder = 4
+FlingStatusLabel.Size = UDim2.new(1, 0, 0, 30)
+FlingStatusLabel.BackgroundTransparency = 1
+FlingStatusLabel.Text = "Fling Status: Idle"
+FlingStatusLabel.AutoLocalize = false
+FlingStatusLabel.Font = Enum.Font.GothamBold
+FlingStatusLabel.TextColor3 = Color3.fromRGB(235, 248, 255)
+FlingStatusLabel.TextScaled = true
+FlingStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+FlingStatusLabel.ZIndex = 5
+FlingStatusLabel.Parent = FlingPanel
+Instance.new("UIStroke", FlingStatusLabel).Thickness = 1.5
+
 -- === Компактная плашка для возврата GUI ===
 local MiniPill = Instance.new("TextButton")
 MiniPill.Name = "MiniPill"
@@ -1091,6 +1181,12 @@ PillStroke.Parent = MiniPill
 local function setStatusText(text: string)
 	if not isClosed and StatusLabel and StatusLabel.Parent then
 		StatusLabel.Text = text
+	end
+end
+
+local function setFlingStatusText(text: string)
+	if not isClosed and FlingStatusLabel and FlingStatusLabel.Parent then
+		FlingStatusLabel.Text = text
 	end
 end
 
@@ -2775,6 +2871,426 @@ end
 KillAllSwitch.Activated:Connect(function() playUiSound(ClickSound); KillAll:SetEnabled(not KillAll.Enabled) end)
 AutoFarmSwitch.Activated:Connect(function() playUiSound(ClickSound); if autoFarmEnabled then stopAutoFarm("Status: Stopped") else startAutoFarm() end end)
 
+-- === Anti-Fling (кэшированный, с обходом на время активного Fling) ===
+local antiFlingParts: { BasePart } = {}
+local AntiFling = {
+	enabled = true,
+	flingBypass = false,
+	MAX_HORIZONTAL = 60,
+	MAX_UP = 80,
+	MAX_ANGULAR = 15,
+	HEAVY = PhysicalProperties.new(100, 0.3, 0.5),
+	LIGHT = PhysicalProperties.new(0.7, 0.3, 0.5),
+	conns = {},
+	charConn = nil,
+	descConn = nil,
+}
+
+local function rebuildAntiFlingParts(char: Model?)
+	table.clear(antiFlingParts)
+	if not char then return end
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") then
+			table.insert(antiFlingParts, d)
+			if AntiFling.enabled and not AntiFling.flingBypass then d.CustomPhysicalProperties = AntiFling.HEAVY end
+		end
+	end
+end
+
+function AntiFling.clampPart(part: BasePart)
+	local v = part.AssemblyLinearVelocity; local h = Vector3.new(v.X, 0, v.Z); local vy = v.Y; local changed = false
+	if h.Magnitude > AntiFling.MAX_HORIZONTAL then h = h.Unit * AntiFling.MAX_HORIZONTAL; changed = true end
+	if vy > AntiFling.MAX_UP then vy = AntiFling.MAX_UP; changed = true end
+	if changed then part.AssemblyLinearVelocity = Vector3.new(h.X, vy, h.Z) end
+	local w = part.AssemblyAngularVelocity
+	if w.Magnitude > AntiFling.MAX_ANGULAR then part.AssemblyAngularVelocity = w.Unit * AntiFling.MAX_ANGULAR end
+end
+
+function AntiFling.setWeight(heavy: boolean)
+	for _, d in ipairs(antiFlingParts) do
+		if d and d.Parent then d.CustomPhysicalProperties = heavy and AntiFling.HEAVY or AntiFling.LIGHT end
+	end
+end
+
+function AntiFling.setFlingBypass(bypass: boolean)
+	AntiFling.flingBypass = bypass
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	if hrp then
+		pcall(function()
+			hrp.CustomPhysicalProperties = bypass and AntiFling.LIGHT or (AntiFling.enabled and AntiFling.HEAVY or AntiFling.LIGHT)
+		end)
+	end
+end
+
+function AntiFling.onCharacterAdded(char: Model)
+	task.wait()
+	if isClosed then return end
+	rebuildAntiFlingParts(char)
+	if AntiFling.descConn then AntiFling.descConn:Disconnect() end
+	AntiFling.descConn = char.DescendantAdded:Connect(function(d)
+		if d:IsA("BasePart") and not isClosed then
+			table.insert(antiFlingParts, d)
+			if AntiFling.enabled and not AntiFling.flingBypass then d.CustomPhysicalProperties = AntiFling.HEAVY end
+		end
+	end)
+end
+
+function AntiFling.setEnabled(on: boolean)
+	AntiFling.enabled = on
+	if not AntiFling.flingBypass then AntiFling.setWeight(on) end
+	setSwitchVisual(AntiFlingSwitch, AntiFlingKnob, on)
+end
+
+table.insert(AntiFling.conns, RunService.Stepped:Connect(function()
+	if not AntiFling.enabled or AntiFling.flingBypass or isClosed then return end
+	for i = #antiFlingParts, 1, -1 do
+		local part = antiFlingParts[i]
+		if part and part.Parent then if not part.Anchored then AntiFling.clampPart(part) end
+		else table.remove(antiFlingParts, i) end
+	end
+end))
+
+AntiFling.charConn = player.CharacterAdded:Connect(AntiFling.onCharacterAdded)
+if player.Character then task.spawn(AntiFling.onCharacterAdded, player.Character) end
+AntiFlingSwitch.Activated:Connect(function() playUiSound(ClickSound); AntiFling.setEnabled(not AntiFling.enabled) end)
+AntiFling.setEnabled(true)
+
+-- === Fling Sheriff / Fling Murderer (Orbit из примера) ===
+local flingActive = false
+local flingRunId = 0
+local flingWorkerTask: thread? = nil
+local flingHeartbeatConn: RBXScriptConnection? = nil
+local flingSteppedConn: RBXScriptConnection? = nil
+local flingSavedGravity = workspace.Gravity
+local flingSavedPos: CFrame? = nil
+local flingSavedCanCollide: { [BasePart]: boolean } = {}
+local flingSavedMassless: { [BasePart]: boolean } = {}
+local flingTargetSavedCollide: { [BasePart]: boolean } = {}
+local flingDisabledConstraints: { [NoCollisionConstraint]: boolean } = {}
+
+local FLING_RAPID_MULT = 4
+local FLING_BURST_RETRY = true
+local FLING_SUPPRESS_AF = true
+
+local function findPlayerByRole(targetRole: string): Player?
+	local wanted = string.lower(targetRole)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local entry = roundRolesCache[plr.Name]
+			local cacheRole = entry and string.lower(entry.Role or "") or ""
+			local cacheDead = entry and entry.Dead == true
+			local attrRole = string.lower(tostring(plr:GetAttribute("Role") or ""))
+			local attrDead = plr:GetAttribute("Dead") == true
+			if not cacheDead and not attrDead and (cacheRole == wanted or attrRole == wanted) and isAliveCharacter(plr.Character) then
+				return plr
+			end
+		end
+	end
+	for name, entry in pairs(playerRoundData) do
+		if type(entry) == "table" and not isDeadEntry(entry) and string.lower(tostring(entry.Role or "")) == wanted then
+			local plr = entry.Player
+			if not plr and type(entry.UserId) == "number" then
+				for _, p in ipairs(Players:GetPlayers()) do if p.UserId == entry.UserId then plr = p; break end end
+			end
+			if not plr then plr = Players:FindFirstChild(entry.PlayerName or name) end
+			if plr and plr ~= LocalPlayer and isAliveCharacter(plr.Character) then
+				return plr
+			end
+		end
+	end
+	local toolName = (wanted == "murderer") and "Knife" or "Gun"
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer and isAliveCharacter(plr.Character) then
+			local bp = plr:FindFirstChildOfClass("Backpack")
+			if plr.Character:FindFirstChild(toolName) or (bp and bp:FindFirstChild(toolName)) then
+				return plr
+			end
+		end
+	end
+	return nil
+end
+
+local function cleanupOrbitForces(root: BasePart?)
+	if not root then return end
+	for _, name in ipairs({ "DeltaFlingBAV", "DeltaFlingAtt", "DeltaFlingLV" }) do
+		local obj = root:FindFirstChild(name)
+		if obj then pcall(function() obj:Destroy() end) end
+	end
+end
+
+local function disconnectOrbitLoops()
+	if flingHeartbeatConn then flingHeartbeatConn:Disconnect(); flingHeartbeatConn = nil end
+	if flingSteppedConn then flingSteppedConn:Disconnect(); flingSteppedConn = nil end
+end
+
+local function restoreOrbitTargetCollide()
+	for part, state in pairs(flingTargetSavedCollide) do
+		if part and part.Parent then
+			pcall(function() part.CanCollide = state end)
+		end
+	end
+	table.clear(flingTargetSavedCollide)
+end
+
+local function restoreOrbitConstraints()
+	for item, oldEnabled in pairs(flingDisabledConstraints) do
+		if item and item.Parent then
+			pcall(function() item.Enabled = oldEnabled end)
+		end
+	end
+	table.clear(flingDisabledConstraints)
+end
+
+local function suppressOrbitAntiFling(myChar: Model?, targetChar: Model?)
+	if not FLING_SUPPRESS_AF then return end
+	if myChar then
+		for _, obj in ipairs(myChar:GetDescendants()) do
+			if obj:IsA("NoCollisionConstraint") and obj.Enabled then
+				if flingDisabledConstraints[obj] == nil then flingDisabledConstraints[obj] = obj.Enabled end
+				pcall(function() obj.Enabled = false end)
+			elseif (obj:IsA("BodyVelocity") or obj:IsA("LinearVelocity")) and obj.Name ~= "DeltaFlingLV" then
+				pcall(function() obj:Destroy() end)
+			end
+		end
+		local myHum = myChar:FindFirstChildOfClass("Humanoid")
+		if myHum and myHum.Sit then myHum.Sit = false end
+	end
+	if targetChar then
+		local tHum = targetChar:FindFirstChildOfClass("Humanoid")
+		if tHum and tHum.Sit then tHum.Sit = false end
+		for _, part in ipairs(targetChar:GetDescendants()) do
+			if part:IsA("BasePart") then
+				if flingTargetSavedCollide[part] == nil then flingTargetSavedCollide[part] = part.CanCollide end
+				if not part.CanCollide then
+					pcall(function() part.CanCollide = true end)
+				end
+			end
+		end
+	end
+end
+
+local function pickOrbitAnchorPart(targetChar: Model?, cycleIdx: number): BasePart?
+	if not targetChar then return nil end
+	local order = { "HumanoidRootPart", "UpperTorso", "Torso", "Head" }
+	local partName = order[((cycleIdx - 1) % #order) + 1]
+	local found = targetChar:FindFirstChild(partName) or targetChar:FindFirstChild("HumanoidRootPart")
+	return (found and found:IsA("BasePart")) and found or nil
+end
+
+local function stopFling(msg: string?)
+	flingActive = false
+	flingRunId += 1
+	if flingWorkerTask then
+		pcall(function() task.cancel(flingWorkerTask) end)
+		flingWorkerTask = nil
+	end
+	disconnectOrbitLoops()
+	restoreOrbitTargetCollide()
+	restoreOrbitConstraints()
+
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	cleanupOrbitForces(root)
+	if root and root.Parent then
+		pcall(function()
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			if flingSavedPos then root.CFrame = flingSavedPos end
+		end)
+	end
+	if hum and hum.Parent then
+		pcall(function()
+			hum.PlatformStand = false
+			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end)
+	end
+	pcall(function() workspace.Gravity = flingSavedGravity end)
+
+	if char then
+		for part, state in pairs(flingSavedCanCollide) do
+			if part and part.Parent then pcall(function() part.CanCollide = state end) end
+		end
+		for part, state in pairs(flingSavedMassless) do
+			if part and part.Parent then pcall(function() part.Massless = state end) end
+		end
+	end
+	table.clear(flingSavedCanCollide)
+	table.clear(flingSavedMassless)
+	flingSavedPos = nil
+
+	AntiFling.setFlingBypass(false)
+	if msg then setFlingStatusText(msg) end
+end
+
+local function runOrbitBurst(runId: number, target: Player, cycleIdx: number)
+	local myChar = LocalPlayer.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+	local anchor = pickOrbitAnchorPart(target.Character, cycleIdx)
+	if not (myRoot and myHum and anchor) then return end
+
+	disconnectOrbitLoops()
+	cleanupOrbitForces(myRoot)
+
+	for _, part in ipairs(myChar:GetDescendants()) do
+		if part:IsA("BasePart") then
+			if flingSavedCanCollide[part] == nil then flingSavedCanCollide[part] = part.CanCollide end
+			if flingSavedMassless[part] == nil then flingSavedMassless[part] = part.Massless end
+			part.CanCollide = (part == myRoot)
+			part.Massless = false
+		end
+	end
+
+	workspace.Gravity = 0
+	myHum.PlatformStand = true
+	pcall(function() myHum:ChangeState(Enum.HumanoidStateType.Physics) end)
+
+	local att = Instance.new("Attachment")
+	att.Name = "DeltaFlingAtt"
+	att.Parent = myRoot
+
+	local bav = Instance.new("BodyAngularVelocity")
+	bav.Name = "DeltaFlingBAV"
+	bav.AngularVelocity = Vector3.new(24000 * FLING_RAPID_MULT, 36000 * FLING_RAPID_MULT, 24000 * FLING_RAPID_MULT)
+	bav.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+	bav.P = math.huge
+	bav.Parent = myRoot
+
+	local lv = Instance.new("LinearVelocity")
+	lv.Name = "DeltaFlingLV"
+	lv.Attachment0 = att
+	lv.MaxForce = math.huge
+	lv.VectorVelocity = Vector3.zero
+	lv.Parent = myRoot
+
+	local burstStart = os.clock()
+	local phase = 0
+	local duration = (FLING_RAPID_MULT == 4) and 0.65 or 1.35
+
+	flingSteppedConn = RunService.Stepped:Connect(function()
+		if not flingActive or runId ~= flingRunId or isClosed then return end
+		suppressOrbitAntiFling(LocalPlayer.Character, target.Character)
+	end)
+
+	flingHeartbeatConn = RunService.Heartbeat:Connect(function(dt)
+		if not flingActive or runId ~= flingRunId or isClosed then return end
+		local curAnchor = pickOrbitAnchorPart(target.Character, cycleIdx)
+		local curMyRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") :: BasePart?
+		if not (target.Parent and curAnchor and curMyRoot and isAliveCharacter(target.Character)) then return end
+
+		local t = os.clock()
+		phase += dt * 36 * (FLING_RAPID_MULT == 4 and 1.35 or 1)
+		local vel = curAnchor.AssemblyLinearVelocity
+
+		local angle = t * 26 * (FLING_RAPID_MULT == 4 and 1.3 or 1)
+		local radius = 1.0 + math.abs(math.sin(t * 10)) * 2.0
+		local orbitPos = curAnchor.Position
+			+ Vector3.new(vel.X * 0.18, 0.7 + math.sin(t * 6) * 0.8, vel.Z * 0.18)
+			+ Vector3.new(math.cos(angle) * radius, 0, math.sin(angle) * radius)
+
+		local tangent = Vector3.new(-math.sin(angle), 0.35, math.cos(angle)).Unit
+		local speed = (700 + math.abs(math.cos(t * 12)) * 450) * (FLING_RAPID_MULT == 4 and 1.4 or 1)
+		local thrust = tangent * speed + Vector3.new(0, 240, 0)
+
+		pcall(function()
+			curMyRoot.CFrame = CFrame.new(orbitPos) * CFrame.Angles(phase * 0.7, phase * 1.6, phase * 0.5)
+			lv.VectorVelocity = thrust
+			curMyRoot.AssemblyLinearVelocity = thrust
+			curMyRoot.AssemblyAngularVelocity = Vector3.new(28000, 44000, 28000) * (FLING_RAPID_MULT == 4 and 1.4 or 1)
+		end)
+
+		if (t - burstStart) > duration then
+			disconnectOrbitLoops()
+		end
+	end)
+
+	task.wait(duration + 0.05)
+end
+
+local function flingRoleTarget(targetRole: string)
+	if isClosed then return end
+	if flingActive then
+		stopFling("Fling Status: Stopped")
+		return
+	end
+
+	local targetPlr = findPlayerByRole(targetRole)
+	if not targetPlr then
+		setFlingStatusText(("Fling Status: %s not found"):format(targetRole))
+		return
+	end
+
+	local myChar = LocalPlayer.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+	if not (myRoot and myHum and isAliveCharacter(myChar)) then
+		setFlingStatusText("Fling Status: No character")
+		return
+	end
+
+	if autoFarmEnabled then
+		stopAutoFarm("Status: Stopped for Fling")
+	end
+
+	flingActive = true
+	flingRunId += 1
+	local myRun = flingRunId
+	flingSavedPos = myRoot.CFrame
+	flingSavedGravity = workspace.Gravity
+	table.clear(flingSavedCanCollide)
+	table.clear(flingSavedMassless)
+	restoreOrbitTargetCollide()
+	restoreOrbitConstraints()
+	AntiFling.setFlingBypass(true)
+
+	flingWorkerTask = task.spawn(function()
+		local cycle = 0
+		local maxCycles = (FLING_RAPID_MULT == 4) and 16 or 8
+		while flingActive and myRun == flingRunId and not isClosed and targetPlr.Parent and isAliveCharacter(targetPlr.Character) do
+			cycle += 1
+			setFlingStatusText(("Fling Status: Orbit #%d/%d -> %s (%s)"):format(cycle, maxCycles, targetRole, targetPlr.Name))
+			runOrbitBurst(myRun, targetPlr, cycle)
+
+			if not flingActive or myRun ~= flingRunId or isClosed then break end
+			if not FLING_BURST_RETRY then
+				stopFling("Fling Status: Cycle done")
+				return
+			end
+
+			disconnectOrbitLoops()
+			local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") :: BasePart?
+			if root then
+				cleanupOrbitForces(root)
+				pcall(function()
+					root.AssemblyLinearVelocity = Vector3.zero
+					root.AssemblyAngularVelocity = Vector3.zero
+				end)
+			end
+			task.wait((FLING_RAPID_MULT == 4) and 0.08 or 0.28)
+			if cycle >= maxCycles then
+				stopFling("Fling Status: Done")
+				return
+			end
+		end
+		if flingActive and myRun == flingRunId then
+			stopFling("Fling Status: Target unavailable")
+		end
+	end)
+end
+
+FlingSheriffBtn.Activated:Connect(function()
+	playUiSound(ClickSound)
+	flingRoleTarget("Sheriff")
+end)
+
+FlingMurdererBtn.Activated:Connect(function()
+	playUiSound(ClickSound)
+	flingRoleTarget("Murderer")
+end)
+
 -- === Auto Pick Gun ===
 do
 	local PICK_GUN_NAME, PICK_GUN_INTERVAL = "GunDrop", 0.2
@@ -2815,10 +3331,10 @@ end
 
 AvoidMurdererSwitch.Activated:Connect(function() playUiSound(ClickSound); avoidMurdererEnabled = not avoidMurdererEnabled; setSwitchVisual(AvoidMurdererSwitch, AvoidMurdererKnob, avoidMurdererEnabled) end)
 
--- === Сворачивание, анимации, перетаскивание (только за TitleLabel и MiniPill) ===
+-- === Сворачивание, анимации, перетаскивание (DragHandle + MiniPill) ===
 local dragging = false
 local dragTarget: GuiObject? = nil
-local dragInput: InputObject? = nil
+local dragInputType: Enum.UserInputType? = nil
 local dragStart = Vector3.zero
 local startPos = UDim2.new()
 local pillDragged = false
@@ -2849,7 +3365,7 @@ end
 
 MinimizeBtn.Activated:Connect(function()
 	if isClosed then return end
-	dragging = false; dragTarget = nil; dragInput = nil; playUiSound(ClickSound)
+	dragging = false; dragTarget = nil; dragInputType = nil; playUiSound(ClickSound)
 	MiniPill.Position = UDim2.fromScale(0.5, 0.15)
 	closeWindowAnimated(function() if not isClosed then MiniPill.Visible = true end end)
 end)
@@ -2876,35 +3392,68 @@ SliderTrack.InputBegan:Connect(function(input)
 	end
 end)
 
+local DragHandle = Instance.new("TextButton")
+DragHandle.Name = "DragHandle"
+DragHandle.Size = UDim2.fromScale(0.52, 0.13)
+DragHandle.Position = UDim2.fromScale(0.26, 0.015)
+DragHandle.BackgroundTransparency = 1
+DragHandle.Text = ""
+DragHandle.AutoButtonColor = false
+DragHandle.Active = true
+DragHandle.ZIndex = 10
+DragHandle.Parent = Window
+
 local function attachDrag(guiObj: GuiObject, target: GuiObject)
 	guiObj.Active = true
 	guiObj.InputBegan:Connect(function(input)
 		if dragging or isClosed then return end
-		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
-		dragging = true; dragTarget = target; dragInput = input; dragStart = input.Position; startPos = target.Position
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		dragging = true
+		dragTarget = target
+		dragInputType = t
+		dragStart = input.Position
+		startPos = target.Position
 		if target == MiniPill then pillDragged = false end
 	end)
 end
 
+attachDrag(DragHandle, Window)
 attachDrag(TitleLabel, Window)
 attachDrag(MiniPill, MiniPill)
 
 local ChangedConn = UserInputService.InputChanged:Connect(function(input)
 	if isClosed then return end
-	if slidingSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then updateSpeedFromInput(input.Position.X); return end
-	if slidingTeleportSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then updateTeleportSpeedFromInput(input.Position.X); return end
-	if dragging and dragTarget and input == dragInput and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
+	local t = input.UserInputType
+	if slidingSpeed and (t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch) then
+		updateSpeedFromInput(input.Position.X)
+		return
+	end
+	if slidingTeleportSpeed and (t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch) then
+		updateTeleportSpeedFromInput(input.Position.X)
+		return
+	end
+	if dragging and dragTarget and t == dragInputType then
 		local delta = input.Position - dragStart
 		if dragTarget == MiniPill and delta.Magnitude > 8 then pillDragged = true end
-		dragTarget.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		dragTarget.Position = UDim2.new(
+			startPos.X.Scale,
+			startPos.X.Offset + delta.X,
+			startPos.Y.Scale,
+			startPos.Y.Offset + delta.Y
+		)
 	end
 end)
 
 local EndedConn = UserInputService.InputEnded:Connect(function(input)
 	FarmPanel.ScrollingEnabled = true
-	if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		if input == dragInput then dragging = false; dragTarget = nil; dragInput = nil end
-		slidingSpeed = false; slidingTeleportSpeed = false
+	local t = input.UserInputType
+	if t == dragInputType or t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+		dragging = false
+		dragTarget = nil
+		dragInputType = nil
+		slidingSpeed = false
+		slidingTeleportSpeed = false
 	end
 end)
 
@@ -2965,77 +3514,14 @@ local RespawnConn = player.CharacterAdded:Connect(function(newChar)
 	syncLiveStateNow(false)
 end)
 
--- === Anti-Fling (кэшированный) ===
-local antiFlingParts: { BasePart } = {}
-local AntiFling = {
-	enabled = true, MAX_HORIZONTAL = 60, MAX_UP = 80, MAX_ANGULAR = 15,
-	HEAVY = PhysicalProperties.new(100, 0.3, 0.5), LIGHT = PhysicalProperties.new(0.7, 0.3, 0.5),
-	conns = {}, charConn = nil, descConn = nil,
-}
-
-local function rebuildAntiFlingParts(char: Model?)
-	table.clear(antiFlingParts)
-	if not char then return end
-	for _, d in ipairs(char:GetDescendants()) do
-		if d:IsA("BasePart") then
-			table.insert(antiFlingParts, d)
-			if AntiFling.enabled then d.CustomPhysicalProperties = AntiFling.HEAVY end
-		end
-	end
-end
-
-function AntiFling.clampPart(part: BasePart)
-	local v = part.AssemblyLinearVelocity; local h = Vector3.new(v.X, 0, v.Z); local vy = v.Y; local changed = false
-	if h.Magnitude > AntiFling.MAX_HORIZONTAL then h = h.Unit * AntiFling.MAX_HORIZONTAL; changed = true end
-	if vy > AntiFling.MAX_UP then vy = AntiFling.MAX_UP; changed = true end
-	if changed then part.AssemblyLinearVelocity = Vector3.new(h.X, vy, h.Z) end
-	local w = part.AssemblyAngularVelocity
-	if w.Magnitude > AntiFling.MAX_ANGULAR then part.AssemblyAngularVelocity = w.Unit * AntiFling.MAX_ANGULAR end
-end
-
-function AntiFling.setWeight(heavy: boolean)
-	for _, d in ipairs(antiFlingParts) do
-		if d and d.Parent then d.CustomPhysicalProperties = heavy and AntiFling.HEAVY or AntiFling.LIGHT end
-	end
-end
-
-function AntiFling.onCharacterAdded(char: Model)
-	task.wait()
-	if isClosed then return end
-	rebuildAntiFlingParts(char)
-	if AntiFling.descConn then AntiFling.descConn:Disconnect() end
-	AntiFling.descConn = char.DescendantAdded:Connect(function(d)
-		if d:IsA("BasePart") and not isClosed then
-			table.insert(antiFlingParts, d)
-			if AntiFling.enabled then d.CustomPhysicalProperties = AntiFling.HEAVY end
-		end
-	end)
-end
-
-function AntiFling.setEnabled(on: boolean)
-	AntiFling.enabled = on; AntiFling.setWeight(on); setSwitchVisual(AntiFlingSwitch, AntiFlingKnob, on)
-end
-
-table.insert(AntiFling.conns, RunService.Stepped:Connect(function()
-	if not AntiFling.enabled or isClosed then return end
-	for i = #antiFlingParts, 1, -1 do
-		local part = antiFlingParts[i]
-		if part and part.Parent then if not part.Anchored then AntiFling.clampPart(part) end
-		else table.remove(antiFlingParts, i) end
-	end
-end))
-
-AntiFling.charConn = player.CharacterAdded:Connect(AntiFling.onCharacterAdded)
-if player.Character then task.spawn(AntiFling.onCharacterAdded, player.Character) end
-AntiFlingSwitch.Activated:Connect(function() playUiSound(ClickSound); AntiFling.setEnabled(not AntiFling.enabled) end)
-AntiFling.setEnabled(true)
-
 local function shutdown()
 	if isClosed then return end
-	isClosed = true; autoFarmEnabled = false; dragging = false; dragTarget = nil; dragInput = nil; slidingSpeed = false
+	isClosed = true; autoFarmEnabled = false
+	stopFling(nil)
+	dragging = false; dragTarget = nil; dragInputType = nil; slidingSpeed = false
 	espSnowTokenEnabled = false; espTracerEnabled = false
 	KillAll.Enabled = false; KillAll.RunId += 1; KillAll:StopLoop()
-	AntiFling.enabled = false
+	AntiFling.enabled = false; AntiFling.flingBypass = false
 	for _, c in ipairs(AntiFling.conns) do c:Disconnect() end
 	table.clear(AntiFling.conns); table.clear(antiFlingParts)
 	if AntiFling.charConn then AntiFling.charConn:Disconnect() end
