@@ -457,24 +457,6 @@ local TitleStroke = Instance.new("UIStroke")
 TitleStroke.Thickness = 2
 TitleStroke.Parent = TitleLabel
 
-local function ApplyMM2Font(label: TextLabel?, source: TextLabel?)
-	if not (label and source) then return end
-	pcall(function()
-		label.FontFace = source.FontFace
-		label.TextColor3 = source.TextColor3
-	end)
-	for _, child in ipairs(label:GetChildren()) do
-		if child:IsA("UIStroke") or child:IsA("UITextSizeConstraint") then
-			child:Destroy()
-		end
-	end
-	local srcStroke = source:FindFirstChildOfClass("UIStroke")
-	if srcStroke then
-		local ok, cloned = pcall(function() return srcStroke:Clone() end)
-		if ok and cloned then cloned.Parent = label end
-	end
-end
-
 -- === Счётчик токенов ===
 local BalanceLabel: TextLabel? = nil
 local TokenIconImage: ImageLabel? = nil
@@ -814,7 +796,7 @@ StatusLabel.Parent = FarmPanel
 Instance.new("UIStroke", StatusLabel).Thickness = 1.5
 
 -- Тумблер Shoot Murderer (bag full)
-local ShootRow, ShootSwitch, ShootKnob = makeSwitchRow(FarmPanel, "ShootMurderer", "Shoot Murderer (bag full)", 6, false)
+local _, ShootSwitch, ShootKnob = makeSwitchRow(FarmPanel, "ShootMurderer", "Shoot Murderer (bag full)", 6, false)
 
 -- Тумблер Kill all (full bag) сразу возле Shoot Murderer (bag full)
 local _, KillAllSwitch, KillAllKnob = makeSwitchRow(FarmPanel, "KillAllFullBag", "Kill all (full bag)", 6.5, false)
@@ -881,7 +863,6 @@ SetAnchorBtn.ZIndex = 6
 SetAnchorBtn.Parent = MethodBody
 stylePanelButton(SetAnchorBtn, Color3.fromRGB(78, 118, 156))
 
--- Ползунок задержки между телепортами, в секундах (0.5..10, шаг 0.5)
 local slidingTeleportSpeed = false
 local teleportCooldown = CONFIG.TeleportCooldown
 
@@ -1017,7 +998,7 @@ GoalTokenIcon.ScaleType = Enum.ScaleType.Fit
 GoalTokenIcon.ZIndex = 6
 GoalTokenIcon.Parent = GoalRow
 
--- === Страница вкладки ESP (тумблеры Snow Token ESP + Tracer ESP) ===
+-- === Страница вкладки ESP ===
 local EspPanel = Instance.new("Frame")
 EspPanel.Name = "EspPanel"
 EspPanel.Position = UDim2.fromScale(0.02, 0.15)
@@ -1066,7 +1047,7 @@ Instance.new("UIStroke", EspTitle).Thickness = 2
 local _, EspSnowTokenSwitch, EspSnowTokenKnob = makeSwitchRow(EspPanel, "EspSnowToken", "Snow Token ESP", 2, false)
 local _, CoinTracerSwitch, CoinTracerKnob = makeSwitchRow(EspPanel, "CoinTracerESP", "Tracer ESP", 3, false)
 
--- === Страница вкладки Protection (тумблер Anti-Fling) ===
+-- === Страница вкладки Protection ===
 local ProtectionPanel = Instance.new("Frame")
 ProtectionPanel.Name = "ProtectionPanel"
 ProtectionPanel.Position = UDim2.fromScale(0.02, 0.15)
@@ -1112,7 +1093,6 @@ ProtectionTitle.ZIndex = 5
 ProtectionTitle.Parent = ProtectionPanel
 Instance.new("UIStroke", ProtectionTitle).Thickness = 2
 
--- Anti-Fling включён по умолчанию, как в исходном скрипте
 local _, AntiFlingSwitch, AntiFlingKnob = makeSwitchRow(ProtectionPanel, "AntiFling", "Anti-Fling", 2, true)
 
 -- === Компактная плашка для возврата GUI по клику ===
@@ -1146,7 +1126,6 @@ local function setStatusText(text: string)
 	end
 end
 
--- Вторая часть скрипта вынесена в функцию: в Luau лимит 200 локальных переменных на функцию.
 local function startMM2Logic()
 
 -- === Иконки, профиль и уведомления ===
@@ -1267,10 +1246,13 @@ UpdateCurrencyLabels()
 local bagMax: number? = nil
 local currentBagCoins = 0
 
+local function isBagStrictlyFull(): boolean
+	return type(bagMax) == "number" and bagMax > 0 and currentBagCoins >= bagMax
+end
+
 local function isBagFull(): boolean
 	if fullBagActionActive then return true end
-	if type(bagMax) == "number" and bagMax > 0 then return currentBagCoins >= bagMax end
-	return false
+	return isBagStrictlyFull()
 end
 
 local function SetBagCount(amount, maxAmount)
@@ -2016,7 +1998,7 @@ end
 
 initRoundWatchers()
 
--- === Snow Token ESP (подсветка всех CoinVisual синим цветом) ===
+-- === Snow Token ESP ===
 local SNOW_TOKEN_ESP_COLOR = Color3.fromRGB(45, 145, 255)
 local espHighlights: { [Instance]: Highlight } = {}
 
@@ -2079,7 +2061,7 @@ EspSnowTokenSwitch.Activated:Connect(function()
 	refreshSnowTokenEsp()
 end)
 
--- === Role ESP игроков: Murderer / Sheriff / Hero / Innocent (подсветка + подпись) ===
+-- === Role ESP игроков ===
 local RoleEsp = {
 	Murderer = false,
 	Sheriff = false,
@@ -2240,7 +2222,7 @@ do
 	EspInnocentSwitch.Activated:Connect(function() toggleRoleEsp("Innocent", EspInnocentSwitch, EspInnocentKnob) end)
 end
 
--- === Tracer ESP (линия к активному CoinVisual + дистанция в studs) ===
+-- === Tracer ESP ===
 local activeTargetCoin: Instance? = nil
 local activeTargetPos: Vector3? = nil
 
@@ -2586,7 +2568,8 @@ local function escapeFromMurderer(sessionId: number, epochAtStart: number, char:
 		if not mPos or mDist >= CONFIG.MurdererSafeRadius or escapeTimer > 1.4 then break end
 		if not isAliveCharacter(char) or isBagFull() then break end
 
-		local awayVec = hrp.Position - mPos; if farmMethod == "Underground" then awayVec = Vector3.new(awayVec.X, 0, awayVec.Z) end
+		local awayVec = hrp.Position - mPos
+		if farmMethod == "Underground" then awayVec = Vector3.new(awayVec.X, 0, awayVec.Z) end
 		local awayDir = awayVec.Magnitude > 0.05 and awayVec.Unit or Vector3.new(1, 0, 0)
 		local escapeDir = (awayDir + Vector3.new(0, farmMethod == "Underground" and 0 or 0.2, 0)).Unit
 		updateFlightStep(hrp, hum, hrp.Position + escapeDir * 10, escapeDir * CONFIG.EscapeSpeed)
@@ -2725,7 +2708,7 @@ local function teleportFarmStep(sessionId: number, epochAtStart: number, char: M
 	if not anchor then
 		cleanupFlightState(char)
 		setStatusText("Status: Searching fountain... (or press Set Anchor)")
-		task.wait(0.3)
+		task.wait(0.35)
 		return
 	end
 
@@ -2733,7 +2716,7 @@ local function teleportFarmStep(sessionId: number, epochAtStart: number, char: M
 
 	local function stillValid(): boolean
 		return autoFarmEnabled and not isClosed and sessionId == farmSessionId
-			and epochAtStart == roundEpoch and isAliveCharacter(char)
+			and epochAtStart == roundEpoch and isAliveCharacter(char) and farmMethod == "Teleport"
 	end
 
 	if (hrp.Position - anchor.Position).Magnitude > 3 then
@@ -2746,7 +2729,9 @@ local function teleportFarmStep(sessionId: number, epochAtStart: number, char: M
 		end)
 	end
 
+	local waitStart = os.clock()
 	while stillValid() and (os.clock() - lastTeleportTick) < teleportCooldown do
+		if (os.clock() - waitStart) > (CONFIG.TeleportCooldownMax + 1) then break end
 		updateFlightStep(hrp, hum, hrp.Position + hrp.CFrame.LookVector, Vector3.zero)
 		RunService.Heartbeat:Wait()
 	end
@@ -2757,7 +2742,7 @@ local function teleportFarmStep(sessionId: number, epochAtStart: number, char: M
 		activeTargetCoin = nil
 		activeTargetPos = nil
 		setStatusText("Status: Waiting safe CoinVisual...")
-		task.wait(0.15)
+		task.wait(0.2)
 		return
 	end
 	activeTargetCoin = coin
@@ -2796,7 +2781,7 @@ local function teleportFarmStep(sessionId: number, epochAtStart: number, char: M
 	if visual then collectedCoins[visual] = exp end
 end
 
--- === Полёт к монете ===
+-- === Полёт к монете с защитой от застревания ===
 local function flyToCoin(sessionId: number, epochAtStart: number, coinEntry: Instance, underground: boolean?): boolean
 	local char = player.Character
 	if not isAliveCharacter(char) then return false end
@@ -2816,6 +2801,9 @@ local function flyToCoin(sessionId: number, epochAtStart: number, coinEntry: Ins
 
 	local elapsed = 0
 	local touchTicks = 0
+	local stuckTimer = 0
+	local lastPos = hrp.Position
+
 	while autoFarmEnabled and not isClosed and sessionId == farmSessionId and epochAtStart == roundEpoch do
 		if fullBagActionActive or isBagFull() then
 			cleanupFlightState(char)
@@ -2863,7 +2851,16 @@ local function flyToCoin(sessionId: number, epochAtStart: number, coinEntry: Ins
 
 		local stepDt = RunService.Heartbeat:Wait()
 		elapsed += stepDt
-		if elapsed > CONFIG.CoinTimeout then
+
+		local moved = (hrp.Position - lastPos).Magnitude
+		if moved < 0.35 then
+			stuckTimer += stepDt
+		else
+			stuckTimer = 0
+			lastPos = hrp.Position
+		end
+
+		if stuckTimer > 1.8 or elapsed > CONFIG.CoinTimeout then
 			local exp = os.clock() + CONFIG.CoinBlacklistTTL
 			collectedCoins[coinEntry] = exp
 			if visual then collectedCoins[visual] = exp end
@@ -2900,19 +2897,27 @@ local function stopAutoFarm(statusMsg: string?)
 end
 
 local function startAutoFarm()
-	if autoFarmEnabled or isClosed then return end
+	if isClosed then return end
+	if autoFarmEnabled then
+		stopAutoFarm("Status: Restarting...")
+		task.wait(0.05)
+	end
 	autoFarmEnabled = true
 	farmRunId += 1
 	farmSessionId += 1
 	local myRun = farmRunId
+	cachedCoinContainer = nil
+	activeCoinContainerRef = nil
+	cleanupFlightState(player.Character)
 
 	setSwitchVisual(AutoFarmSwitch, AutoFarmKnob, true)
-	syncLiveStateNow(false)
+	syncLiveStateNow(true)
 
 	task.spawn(function()
 		local clusterAnchor: Vector3? = nil
 		local lastEpochSeen = roundEpoch
 		local lastChar: Model? = player.Character
+		local lastMethodSeen = farmMethod
 
 		while autoFarmEnabled and myRun == farmRunId and not isClosed do
 			if player.Character ~= lastChar then
@@ -2922,6 +2927,14 @@ local function startAutoFarm()
 				clusterAnchor = nil
 				activeTargetCoin = nil
 				activeTargetPos = nil
+			end
+
+			if farmMethod ~= lastMethodSeen then
+				cleanupFlightState(player.Character)
+				clusterAnchor = nil
+				activeTargetCoin = nil
+				activeTargetPos = nil
+				lastMethodSeen = farmMethod
 			end
 
 			if roundEpoch ~= lastEpochSeen then
@@ -2939,7 +2952,7 @@ local function startAutoFarm()
 			if not roundOk then
 				cleanupFlightState(player.Character)
 				setStatusText(roundReason)
-				task.wait(0.1)
+				task.wait(0.12)
 				continue
 			end
 
@@ -3031,14 +3044,21 @@ end
 local function setFarmMethod(name: string)
 	if farmMethod == name then return end
 	local wasRunning = autoFarmEnabled
-	if wasRunning then stopAutoFarm("Status: Switching method...") end
+	farmSessionId += 1
+	cleanupFlightState(player.Character)
 	farmMethod = name
 	if name == "Teleport" then
-		if not (manualAnchorCFrame or autoAnchorCFrame) then anchorSearchDone = false end
+		if not (manualAnchorCFrame or autoAnchorCFrame) then
+			anchorSearchDone = false
+			anchorSearching = false
+		end
 		searchFountainAnchor()
 	end
 	updateMethodUI()
-	if wasRunning then startAutoFarm() end
+	if wasRunning then
+		setStatusText("Status: Switching method...")
+		startAutoFarm()
+	end
 end
 
 MethodHeader.Activated:Connect(function()
@@ -3300,7 +3320,7 @@ local function setShootEnabled(on: boolean)
 	if not murdererTrackConn then murdererTrackConn = RunService.Heartbeat:Connect(updateAimTrack) end
 	task.spawn(function()
 		while shootEnabled and myRun == shootRunId and not isClosed do
-			if isBagFull() and isCharAlive(getChar()) and not murdererIsDead() and os.clock() >= aimTeleportUntil then
+			if isBagStrictlyFull() and isCharAlive(getChar()) and not murdererIsDead() and os.clock() >= aimTeleportUntil then
 				shootMurderer()
 			end
 			task.wait(0.1)
@@ -3313,7 +3333,7 @@ ShootSwitch.Activated:Connect(function()
 	setShootEnabled(not shootEnabled)
 end)
 
--- ===================== KILL ALL (full bag) =====================
+-- ===================== KILL ALL (strictly full bag + anti-ragdoll) =====================
 local KillAll = {
 	Enabled = false,
 	Running = false,
@@ -3494,6 +3514,7 @@ end
 
 function KillAll:StartLoop()
 	if self.Running or isClosed then return end
+	if not isBagStrictlyFull() then return end
 
 	local char = LocalPlayer.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
@@ -3509,7 +3530,7 @@ function KillAll:StartLoop()
 	local attackCooldown = self.Cooldown
 
 	self.Connection = RunService.Heartbeat:Connect(function()
-		if not self.Running or not self.Enabled or isClosed or not isBagFull() then
+		if not self.Running or not self.Enabled or isClosed or not isBagStrictlyFull() then
 			self:StopLoop()
 			return
 		end
@@ -3597,7 +3618,7 @@ function KillAll:SetEnabled(on: boolean)
 
 	task.spawn(function()
 		while self.Enabled and myRun == self.RunId and not isClosed do
-			if isBagFull() and isCharAlive(LocalPlayer.Character) then
+			if isBagStrictlyFull() and isCharAlive(LocalPlayer.Character) then
 				if not self.Running then
 					self:StartLoop()
 				end
@@ -3622,7 +3643,7 @@ AutoFarmSwitch.Activated:Connect(function()
 	if autoFarmEnabled then stopAutoFarm("Status: Stopped") else startAutoFarm() end
 end)
 
--- === Auto Pick Gun (Farm): ищет GunDrop, телепортирует к персонажу и приваривает ===
+-- === Auto Pick Gun (Farm) ===
 do
 	local PICK_GUN_NAME = "GunDrop"
 	local PICK_GUN_INTERVAL = 0.2
@@ -3713,7 +3734,7 @@ local dragStart = Vector3.zero
 local startPos = UDim2.new()
 local pillDragged = false
 
--- === Плавные анимации открытия и закрытия окна (масштаб через UIScale) ===
+-- === Плавные анимации открытия и закрытия окна ===
 local WindowScale = Window:FindFirstChildOfClass("UIScale") :: UIScale
 local WINDOW_OPEN_INFO = TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 local WINDOW_CLOSE_INFO = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
@@ -3789,7 +3810,7 @@ SliderTrack.InputBegan:Connect(function(input)
 	end
 end)
 
--- === Прореженный скан мардера, кэша, Snow Token ESP, Tracer ESP и авто-состояния ===
+-- === Прореженный скан мардера, кэша, ESP и авто-состояния ===
 local lastPruneTime = 0
 local lastMurdererScan = 0
 local lastLiveStateCheck = 0
@@ -3961,7 +3982,7 @@ local EndedConn = UserInputService.InputEnded:Connect(function(input)
 	end
 end)
 
--- === Protection: Anti-Fling (ограничение импульсов, вращения и веса персонажа) ===
+-- === Protection: Anti-Fling ===
 local AntiFling = {
 	enabled = true,
 	MAX_HORIZONTAL = 60,
