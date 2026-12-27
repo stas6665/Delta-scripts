@@ -1,4 +1,4 @@
--- Окно Christmas2026 (стиль из примера) + счётчик Snow Token + счётчик сумки + AutoFarm MM2 + Snow Token ESP + Tracer ESP
+-- Окно Christmas2026 + счётчик Snow Token + счётчик сумки + AutoFarm MM2 + Snow Token ESP + Tracer ESP
 -- Executor: Delta (Android)
 
 local Players = game:GetService("Players")
@@ -7,6 +7,7 @@ local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local SoundService = game:GetService("SoundService")
+local Stats = game:GetService("Stats")
 
 local player = Players.LocalPlayer
 local LocalPlayer = player
@@ -67,8 +68,8 @@ local CONFIG = {
 	MurdererEscapeRadius = 9,
 	MurdererSafeRadius = 15,
 	EscapeSpeed = 38,
-	MurdererScanInterval = 0.12,
-	LiveStateCheckInterval = 0.15,
+	MurdererScanInterval = 0.25,
+	LiveStateCheckInterval = 0.35,
 	RoleCacheTTL = 90,
 	ContainerSearchCooldown = 0.35,
 	TeleportCooldown = 2.5,
@@ -130,35 +131,6 @@ local alignOrientation: AlignOrientation? = nil
 local alignVelocity: LinearVelocity? = nil
 local alignAttachment: Attachment? = nil
 
--- Поиск оригинального FontFace MM2
-local function FindMM2FontSource()
-	local roots = {
-		ChristmasGui,
-		PlayerGui:FindFirstChild("CrossPlatform"),
-		PlayerGui:FindFirstChild("MainGUI"),
-		ReplicatedStorage:FindFirstChild("MainGUI"),
-	}
-	local preferred = { "TitleLabel", "TextLabel", "ItemName", "Coins", "AmountLabel" }
-
-	for _, root in ipairs(roots) do
-		if root then
-			for _, name in ipairs(preferred) do
-				for _, desc in ipairs(root:GetDescendants()) do
-					if desc:IsA("TextLabel") and desc.Name == name and desc.FontFace then
-						return desc
-					end
-				end
-			end
-			for _, desc in ipairs(root:GetDescendants()) do
-				if desc:IsA("TextLabel") and desc.FontFace then
-					return desc
-				end
-			end
-		end
-	end
-	return nil
-end
-
 local OriginalTokensFrame = nil
 if ChristmasGui then
 	local MainEventFrame = ChristmasGui:FindFirstChild("MainEvent")
@@ -177,8 +149,6 @@ if ChristmasGui then
 	end
 end
 
-local MM2FontSource = FindMM2FontSource()
-
 -- === ScreenGui ===
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "Christmas2026_TokenHUD"
@@ -188,7 +158,7 @@ ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.IgnoreGuiInset = true
 ScreenGui.Parent = PlayerGui
 
--- === Звуки интерфейса (единый клик) ===
+-- === Звуки интерфейса ===
 local function createUiSound(name: string, soundId: string, volume: number): Sound
 	local s = Instance.new("Sound")
 	s.Name = name
@@ -200,9 +170,6 @@ local function createUiSound(name: string, soundId: string, volume: number): Sou
 end
 
 local ClickSound = createUiSound("UI_Click", CONFIG.SoundClick, 0.35)
-local OpenSound = ClickSound
-local CloseSound = ClickSound
-local FarmTabSound = ClickSound
 
 local function playUiSound(sound: Sound?)
 	if not sound or isClosed then return end
@@ -232,7 +199,7 @@ ToastLayout.VerticalAlignment = Enum.VerticalAlignment.Top
 ToastLayout.Padding = UDim.new(0, 6)
 ToastLayout.Parent = ToastHolder
 
--- === Окно (стиль из примера: градиент, скругление 12, кнопки - и X) ===
+-- === Окно ===
 local SIDEBAR_SCALE = 0.13
 local Window = Instance.new("Frame")
 Window.Name = "Window"
@@ -243,9 +210,9 @@ Window.BackgroundColor3 = Color3.new(1, 1, 1)
 Window.BackgroundTransparency = 0
 Window.BorderSizePixel = 0
 Window.ClipsDescendants = true
-Window.Active = true
+Window.Active = false
 Window.Parent = ScreenGui
-Instance.new("UIScale", Window).Scale = 0.85
+Instance.new("UIScale", Window).Scale = 1
 
 local WinAspect = Instance.new("UIAspectRatioConstraint")
 WinAspect.AspectRatio = 1.65
@@ -407,8 +374,8 @@ MinimizeBtn.BackgroundColor3 = Color3.fromRGB(95, 140, 170)
 MinimizeBtn.Text = "-"
 MinimizeBtn.AutoLocalize = false
 MinimizeBtn.Font = Enum.Font.GothamBold
-MinimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 MinimizeBtn.TextScaled = true
+MinimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 MinimizeBtn.BorderSizePixel = 0
 MinimizeBtn.ZIndex = 5
 MinimizeBtn.Parent = Window
@@ -427,8 +394,8 @@ CloseBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 55)
 CloseBtn.Text = "X"
 CloseBtn.AutoLocalize = false
 CloseBtn.Font = Enum.Font.GothamBold
-CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 CloseBtn.TextScaled = true
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 CloseBtn.BorderSizePixel = 0
 CloseBtn.ZIndex = 5
 CloseBtn.Parent = Window
@@ -450,7 +417,8 @@ TitleLabel.Font = Enum.Font.GothamBold
 TitleLabel.TextScaled = true
 TitleLabel.TextXAlignment = Enum.TextXAlignment.Center
 TitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-TitleLabel.ZIndex = 4
+TitleLabel.Active = true
+TitleLabel.ZIndex = 6
 TitleLabel.Parent = Window
 
 local TitleStroke = Instance.new("UIStroke")
@@ -626,7 +594,7 @@ if OrigBagContainer then
 	end
 end
 
--- === Панель AutoFarm ===
+-- === Панель AutoFarm (ScrollingFrame) ===
 local FarmPanel = Instance.new("ScrollingFrame")
 FarmPanel.Name = "AutoFarmPanel"
 FarmPanel.Position = UDim2.fromScale(0.02, 0.44)
@@ -741,7 +709,7 @@ end
 -- Тумблер Auto Farm
 local _, AutoFarmSwitch, AutoFarmKnob = makeSwitchRow(FarmPanel, "AutoFarm", "Auto Farm", 1, false)
 
--- Ползунок скорости фарма сразу возле тумблера Auto Farm
+-- Ползунок скорости фарма
 local SpeedHeader = Instance.new("TextLabel")
 SpeedHeader.Name = "SpeedHeader"
 SpeedHeader.LayoutOrder = 2
@@ -798,7 +766,7 @@ Instance.new("UIStroke", StatusLabel).Thickness = 1.5
 -- Тумблер Shoot Murderer (bag full)
 local _, ShootSwitch, ShootKnob = makeSwitchRow(FarmPanel, "ShootMurderer", "Shoot Murderer (bag full)", 6, false)
 
--- Тумблер Kill all (full bag) сразу возле Shoot Murderer (bag full)
+-- Тумблер Kill all (full bag)
 local _, KillAllSwitch, KillAllKnob = makeSwitchRow(FarmPanel, "KillAllFullBag", "Kill all (full bag)", 6.5, false)
 
 -- === Аккордеон "Farm method" ===
@@ -1095,7 +1063,7 @@ Instance.new("UIStroke", ProtectionTitle).Thickness = 2
 
 local _, AntiFlingSwitch, AntiFlingKnob = makeSwitchRow(ProtectionPanel, "AntiFling", "Anti-Fling", 2, true)
 
--- === Компактная плашка для возврата GUI по клику ===
+-- === Компактная плашка для возврата GUI ===
 local MiniPill = Instance.new("TextButton")
 MiniPill.Name = "MiniPill"
 MiniPill.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -1128,7 +1096,6 @@ end
 
 local function startMM2Logic()
 
--- === Иконки, профиль и уведомления ===
 local resolvedSnowTokenImg = ""
 
 local function UpdateCurrencyIcons()
@@ -1269,7 +1236,7 @@ local function SetBagCount(amount, maxAmount)
 	end
 end
 
--- === Анимации полёта (разрешаем только Tool equip/use) ===
+-- === Анимации полёта ===
 local function isToolEquipOrUseTrack(track: AnimationTrack?): boolean
 	if not track then return false end
 	local prio = track.Priority
@@ -1297,17 +1264,10 @@ local function stopNonToolAnimationTracks(animator: Animator)
 		if not isToolEquipOrUseTrack(track) then
 			local alreadySaved = false
 			for _, entry in ipairs(savedAnimTracks) do
-				if entry.track == track then
-					alreadySaved = true
-					break
-				end
+				if entry.track == track then alreadySaved = true; break end
 			end
 			if not alreadySaved then
-				table.insert(savedAnimTracks, {
-					track = track,
-					weight = track.WeightTarget,
-					speed = track.Speed,
-				})
+				table.insert(savedAnimTracks, { track = track, weight = track.WeightTarget, speed = track.Speed })
 			end
 			pcall(function() track:Stop(0.02) end)
 		end
@@ -1317,55 +1277,41 @@ end
 local function disableFlightAnimations(char: Model, hum: Humanoid)
 	if animDisabled then return end
 	table.clear(savedAnimTracks)
-
 	local animate = char:FindFirstChild("Animate")
 	if animate and animate:IsA("LocalScript") then
 		savedAnimateEnabled = animate.Enabled
 		animate.Enabled = false
 	end
-
 	local animator = hum:FindFirstChildOfClass("Animator")
 	if animator then
 		stopNonToolAnimationTracks(animator)
 		if animPlayedConn then animPlayedConn:Disconnect() end
 		animPlayedConn = animator.AnimationPlayed:Connect(function(track)
 			if not animDisabled or isClosed then return end
-			if not isToolEquipOrUseTrack(track) then
-				pcall(function() track:Stop(0) end)
-			end
+			if not isToolEquipOrUseTrack(track) then pcall(function() track:Stop(0) end) end
 		end)
 	end
 	animDisabled = true
 end
 
 local function restoreFlightAnimations(char: Model?)
-	if animPlayedConn then
-		animPlayedConn:Disconnect()
-		animPlayedConn = nil
-	end
+	if animPlayedConn then animPlayedConn:Disconnect(); animPlayedConn = nil end
 	if not animDisabled then return end
-
 	local c = char or player.Character
 	local hum = c and c:FindFirstChildOfClass("Humanoid")
 	local animator = hum and hum:FindFirstChildOfClass("Animator")
 	if animator then
 		for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-			if not isToolEquipOrUseTrack(track) then
-				pcall(function() track:Stop(0.05) end)
-			end
+			if not isToolEquipOrUseTrack(track) then pcall(function() track:Stop(0.05) end) end
 		end
 	end
-
 	for _, entry in ipairs(savedAnimTracks) do
 		local track = entry.track
 		if track then
-			pcall(function()
-				track:Play(0.08, entry.weight > 0 and entry.weight or 1, entry.speed > 0 and entry.speed or 1)
-			end)
+			pcall(function() track:Play(0.08, entry.weight > 0 and entry.weight or 1, entry.speed > 0 and entry.speed or 1) end)
 		end
 	end
 	table.clear(savedAnimTracks)
-
 	if c then
 		local animate = c:FindFirstChild("Animate")
 		if animate and animate:IsA("LocalScript") and savedAnimateEnabled ~= nil then
@@ -1376,7 +1322,6 @@ local function restoreFlightAnimations(char: Model?)
 	animDisabled = false
 end
 
--- === Очистка и полёт ===
 local function restoreAutoFarmNoClip()
 	if charDescAddedConn then charDescAddedConn:Disconnect(); charDescAddedConn = nil end
 	if noclipConn then noclipConn:Disconnect(); noclipConn = nil end
@@ -1433,7 +1378,7 @@ local function cleanupFlightState(char: Model?)
 	setManualControlsLocked(false)
 end
 
--- === Ленивый, неблокирующий CoinContainer ===
+-- === CoinContainer ===
 local containerRemovingConn: RBXScriptConnection? = nil
 
 local function isValidCoinContainer(inst: Instance?): boolean
@@ -1444,24 +1389,18 @@ local function invalidateFarmSession(reasonText: string?)
 	farmSessionId += 1
 	teleportReturnCFrame = nil
 	cleanupFlightState(player.Character)
-	if reasonText then
-		setStatusText(reasonText)
-	end
+	if reasonText then setStatusText(reasonText) end
 end
 
 local function bindCoinContainer(cc: Instance)
 	if isClosed then return end
 	if activeCoinContainerRef == cc and cachedCoinContainer == cc then return end
-	if containerRemovingConn then
-		containerRemovingConn:Disconnect()
-		containerRemovingConn = nil
-	end
+	if containerRemovingConn then containerRemovingConn:Disconnect(); containerRemovingConn = nil end
 	activeCoinContainerRef = cc
 	cachedCoinContainer = cc
 	roundEpoch += 1
 	roundActive = true
 	table.clear(collectedCoins)
-
 	containerRemovingConn = cc.AncestryChanged:Connect(function(_, parent)
 		if not parent and cachedCoinContainer == cc then
 			cachedCoinContainer = nil
@@ -1473,43 +1412,27 @@ local function bindCoinContainer(cc: Instance)
 end
 
 local function getCoinContainer(allowSearch: boolean?): Instance?
-	if isValidCoinContainer(cachedCoinContainer) then
-		return cachedCoinContainer
-	end
+	if isValidCoinContainer(cachedCoinContainer) then return cachedCoinContainer end
 	cachedCoinContainer = nil
-	if allowSearch == false then
-		return nil
-	end
-
+	if allowSearch == false then return nil end
 	local now = os.clock()
-	if now - lastContainerSearchTime < CONFIG.ContainerSearchCooldown then
-		return nil
-	end
+	if now - lastContainerSearchTime < CONFIG.ContainerSearchCooldown then return nil end
 	lastContainerSearchTime = now
-
 	local mapFolder = workspace:FindFirstChild("Map")
 	if mapFolder then
 		local cc = mapFolder:FindFirstChild("CoinContainer")
-		if cc then
-			bindCoinContainer(cc)
-			return cc
-		end
+		if cc then bindCoinContainer(cc); return cc end
 	end
-
 	for _, child in ipairs(workspace:GetChildren()) do
 		if child:IsA("Model") or child:IsA("Folder") then
 			local cc = child:FindFirstChild("CoinContainer")
-			if cc then
-				bindCoinContainer(cc)
-				return cc
-			end
+			if cc then bindCoinContainer(cc); return cc end
 		end
 	end
-
 	return nil
 end
 
--- === Автоматический живой детектор роли, смерти и раунда ===
+-- === Раунд и роли ===
 local roundConnections: { RBXScriptConnection } = {}
 local playerDynamicConns: { [Player]: { RBXScriptConnection } } = {}
 
@@ -1540,26 +1463,19 @@ local function resetRoundState(reasonText: string?, keepAutoFarm: boolean?)
 	table.clear(liveMurdererPositions)
 	cachedCoinContainer = nil
 	activeCoinContainerRef = nil
-	if containerRemovingConn then
-		containerRemovingConn:Disconnect()
-		containerRemovingConn = nil
-	end
+	if containerRemovingConn then containerRemovingConn:Disconnect(); containerRemovingConn = nil end
 	bagMax = nil
 	currentBagCoins = 0
 	BagCaption.Text = "В сумке"
 	BagCountLabel.Text = "0"
 	farmSessionId += 1
 	cleanupFlightState(player.Character)
-	if reasonText and autoFarmEnabled and keepAutoFarm then
-		setStatusText(reasonText)
-	end
+	if reasonText and autoFarmEnabled and keepAutoFarm then setStatusText(reasonText) end
 end
 
 local function pruneExpiredRoles(now: number)
 	for plrName, entry in pairs(roundRolesCache) do
-		if (now - entry.updatedAt) > CONFIG.RoleCacheTTL then
-			roundRolesCache[plrName] = nil
-		end
+		if (now - entry.updatedAt) > CONFIG.RoleCacheTTL then roundRolesCache[plrName] = nil end
 	end
 end
 
@@ -1568,44 +1484,24 @@ local function setCachedPlayerRole(plrName: string, role: string?, dead: boolean
 	local now = os.clock()
 	local prev = roundRolesCache[plrName]
 	local nextRole = (type(role) == "string" and role ~= "") and role or (prev and prev.Role or "")
-	local nextDead: boolean
-	if dead ~= nil then
-		nextDead = (dead == true)
-	else
-		nextDead = (prev ~= nil and prev.Dead == true)
-	end
-
-	if nextRole == "" and not nextDead then
-		roundRolesCache[plrName] = nil
-		return
-	end
-
-	roundRolesCache[plrName] = {
-		Role = nextRole,
-		Dead = nextDead,
-		updatedAt = now,
-	}
+	local nextDead = (dead ~= nil) and (dead == true) or (prev ~= nil and prev.Dead == true)
+	if nextRole == "" and not nextDead then roundRolesCache[plrName] = nil; return end
+	roundRolesCache[plrName] = { Role = nextRole, Dead = nextDead, updatedAt = now }
 end
 
 local function resolvePlayerNameFromKey(key: any, val: any): string?
-	if typeof(key) == "Instance" and key:IsA("Player") then
-		return key.Name
-	end
+	if typeof(key) == "Instance" and key:IsA("Player") then return key.Name end
 	if type(key) == "string" then
 		local byName = Players:FindFirstChild(key)
 		if byName then return byName.Name end
 		local uid = tonumber(key)
 		if uid then
-			for _, p in ipairs(Players:GetPlayers()) do
-				if p.UserId == uid then return p.Name end
-			end
+			for _, p in ipairs(Players:GetPlayers()) do if p.UserId == uid then return p.Name end end
 		end
 		return key
 	end
 	if type(key) == "number" then
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p.UserId == key then return p.Name end
-		end
+		for _, p in ipairs(Players:GetPlayers()) do if p.UserId == key then return p.Name end end
 	end
 	if type(val) == "table" then
 		if type(val.Name) == "string" then return val.Name end
@@ -1630,10 +1526,7 @@ local function ingestPlayerDataPayload(data: any)
 			end
 		elseif type(val) == "string" then
 			local plrName = resolvePlayerNameFromKey(key, nil)
-			if plrName then
-				setCachedPlayerRole(plrName, val, false)
-				applied = true
-			end
+			if plrName then setCachedPlayerRole(plrName, val, false); applied = true end
 		end
 	end
 	return applied
@@ -1671,7 +1564,6 @@ local function isLobbyOrWaitingGui(): boolean
 	local now = os.clock()
 	if now - lobbyCheckTime < 0.5 then return lobbyCheckCache end
 	lobbyCheckTime = now
-
 	local result = false
 	local mainGui = PlayerGui:FindFirstChild("MainGUI")
 	local lobby = mainGui and mainGui:FindFirstChild("Lobby")
@@ -1696,19 +1588,12 @@ end
 local function getMyRoleAndDead(): (string, boolean)
 	local now = os.clock()
 	pruneExpiredRoles(now)
-
 	local char = player.Character
-	local alive = isAliveCharacter(char)
-	local dead = not alive
-
-	if isLobbyOrWaitingGui() then
-		return "", true
-	end
-
+	local dead = not isAliveCharacter(char)
+	if isLobbyOrWaitingGui() then return "", true end
 	local attrRole = player:GetAttribute("Role")
 	local attrDead = player:GetAttribute("Dead")
 	local entry = roundRolesCache[player.Name]
-
 	local role = ""
 	if type(attrRole) == "string" and attrRole ~= "" then
 		role = attrRole
@@ -1717,11 +1602,7 @@ local function getMyRoleAndDead(): (string, boolean)
 	else
 		role = detectRoleFromGui()
 	end
-
-	if role ~= "Murderer" and role ~= "Sheriff" and role ~= "Innocent" then
-		role = ""
-	end
-
+	if role ~= "Murderer" and role ~= "Sheriff" and role ~= "Innocent" then role = "" end
 	dead = dead or (attrDead == true) or (entry and entry.Dead == true) or false
 	return role, dead
 end
@@ -1730,13 +1611,11 @@ local function evaluateLiveRoundSnapshot(): (boolean, string, string)
 	local myRole, isDead = getMyRoleAndDead()
 	local container = getCoinContainer(true)
 	local containerAlive = container ~= nil
-
 	local inMap = false
 	if container then
 		local map = workspace:FindFirstChild("Map")
 		inMap = (map ~= nil and container:IsDescendantOf(map))
 	end
-
 	local hasAliveRole = false
 	if next(roundRolesCache) ~= nil then
 		for _, entry in pairs(roundRolesCache) do
@@ -1746,7 +1625,6 @@ local function evaluateLiveRoundSnapshot(): (boolean, string, string)
 			end
 		end
 	end
-
 	local roundGoing = containerAlive and (inMap or roundActive or hasReceivedRoleData or hasAliveRole)
 	if CONFIG.StrictRoundCheck then
 		if isLobbyOrWaitingGui() or (hasReceivedRoleData and not roundActive and not containerAlive) then
@@ -1755,31 +1633,15 @@ local function evaluateLiveRoundSnapshot(): (boolean, string, string)
 			roundGoing = false
 		end
 	end
-
 	local canFarm = (not isDead) and (myRole ~= "") and (not CONFIG.StrictRoundCheck or roundGoing)
 	local reason: string
-	if isLobbyOrWaitingGui() then
-		reason = "Status: Waiting for round — idle"
-	elseif isDead then
-		reason = "Status: You are DEAD — waiting"
-	elseif myRole == "" then
-		reason = "Status: No role assigned — waiting"
-	elseif CONFIG.StrictRoundCheck and not roundGoing then
-		reason = "Status: Round not active — waiting"
-	elseif not containerAlive then
-		reason = "Status: Waiting CoinContainer..."
-	else
-		reason = ("Status: Farming (%s)..."):format(myRole)
-	end
-
-	local sig = table.concat({
-		myRole,
-		isDead and "1" or "0",
-		roundGoing and "1" or "0",
-		containerAlive and "1" or "0",
-		canFarm and "1" or "0",
-	}, "|")
-
+	if isLobbyOrWaitingGui() then reason = "Status: Waiting for round — idle"
+	elseif isDead then reason = "Status: You are DEAD — waiting"
+	elseif myRole == "" then reason = "Status: No role assigned — waiting"
+	elseif CONFIG.StrictRoundCheck and not roundGoing then reason = "Status: Round not active — waiting"
+	elseif not containerAlive then reason = "Status: Waiting CoinContainer..."
+	else reason = ("Status: Farming (%s)..."):format(myRole) end
+	local sig = table.concat({ myRole, isDead and "1" or "0", roundGoing and "1" or "0", containerAlive and "1" or "0", canFarm and "1" or "0" }, "|")
 	return canFarm, reason, sig
 end
 
@@ -1797,7 +1659,6 @@ local function refreshMurdererPositions()
 			local isMurdererByAttr = plr:GetAttribute("Role") == "Murderer" and plr:GetAttribute("Dead") ~= true
 			local char = plr.Character
 			local backpack = plr:FindFirstChildOfClass("Backpack")
-
 			local holdsKnife = false
 			if char then
 				for _, item in ipairs(char:GetChildren()) do
@@ -1809,7 +1670,6 @@ local function refreshMurdererPositions()
 					if item:IsA("Tool") and item.Name == "Knife" then holdsKnife = true; break end
 				end
 			end
-
 			if (isMurdererByCache or isMurdererByAttr or holdsKnife) and isAliveCharacter(char) then
 				local hrp = char and (char:FindFirstChild("HumanoidRootPart") :: BasePart?)
 				if hrp then table.insert(liveMurdererPositions, hrp.Position) end
@@ -1828,11 +1688,7 @@ local function syncLiveStateNow(forceInvalidate: boolean?)
 		roundEpoch += 1
 		refreshMurdererPositions()
 		if autoFarmEnabled then
-			if not canFarm or forceInvalidate then
-				invalidateFarmSession(reason)
-			else
-				setStatusText(reason)
-			end
+			if not canFarm or forceInvalidate then invalidateFarmSession(reason) else setStatusText(reason) end
 		elseif not isClosed then
 			setStatusText(reason)
 		end
@@ -1842,9 +1698,7 @@ end
 local function clearPlayerDynamicWatch(plr: Player)
 	local list = playerDynamicConns[plr]
 	if list then
-		for _, c in ipairs(list) do
-			c:Disconnect()
-		end
+		for _, c in ipairs(list) do c:Disconnect() end
 		playerDynamicConns[plr] = nil
 	end
 end
@@ -1852,17 +1706,13 @@ end
 local function hookHumanoidWatch(plr: Player, hum: Humanoid, list: { RBXScriptConnection })
 	table.insert(list, hum.Died:Connect(function()
 		setCachedPlayerRole(plr.Name, nil, true)
-		if plr == player then
-			invalidateFarmSession("Status: You are DEAD — waiting")
-		end
+		if plr == player then invalidateFarmSession("Status: You are DEAD — waiting") end
 		syncLiveStateNow(plr == player)
 	end))
 	table.insert(list, hum.HealthChanged:Connect(function(hp)
 		if hp <= 0 then
 			setCachedPlayerRole(plr.Name, nil, true)
-			if plr == player then
-				invalidateFarmSession("Status: You are DEAD — waiting")
-			end
+			if plr == player then invalidateFarmSession("Status: You are DEAD — waiting") end
 			syncLiveStateNow(plr == player)
 		end
 	end))
@@ -1871,14 +1721,11 @@ end
 local function hookPlayerDynamicWatch(plr: Player)
 	clearPlayerDynamicWatch(plr)
 	local list: { RBXScriptConnection } = {}
-
 	local function bump()
 		local attrDead = plr:GetAttribute("Dead")
 		local attrRole = plr:GetAttribute("Role")
 		if type(attrRole) == "string" or type(attrDead) == "boolean" then
-			local deadArg: boolean? = nil
-			if type(attrDead) == "boolean" then deadArg = attrDead end
-			setCachedPlayerRole(plr.Name, attrRole, deadArg)
+			setCachedPlayerRole(plr.Name, attrRole, type(attrDead) == "boolean" and attrDead or nil)
 		end
 		if plr == player and type(attrRole) == "string" and attrRole ~= "" and attrDead ~= true then
 			hasReceivedRoleData = true
@@ -1886,29 +1733,19 @@ local function hookPlayerDynamicWatch(plr: Player)
 		end
 		syncLiveStateNow(plr == player)
 	end
-
 	table.insert(list, plr:GetAttributeChangedSignal("Role"):Connect(bump))
 	table.insert(list, plr:GetAttributeChangedSignal("Dead"):Connect(bump))
 	table.insert(list, plr.CharacterAdded:Connect(function(char)
-		if plr == player then
-			setCachedPlayerRole(plr.Name, plr:GetAttribute("Role"), false)
-		end
+		if plr == player then setCachedPlayerRole(plr.Name, plr:GetAttribute("Role"), false) end
 		table.insert(list, char:GetAttributeChangedSignal("Dead"):Connect(bump))
 		local hum = char:FindFirstChildOfClass("Humanoid")
-		if hum then
-			hookHumanoidWatch(plr, hum, list)
-		end
+		if hum then hookHumanoidWatch(plr, hum, list) end
 		table.insert(list, char.ChildAdded:Connect(function(child)
-			if child:IsA("Humanoid") then
-				hookHumanoidWatch(plr, child, list)
-			elseif child:IsA("Tool") and child.Name == "Knife" then
-				refreshMurdererPositions()
-			end
+			if child:IsA("Humanoid") then hookHumanoidWatch(plr, child, list)
+			elseif child:IsA("Tool") and child.Name == "Knife" then refreshMurdererPositions() end
 		end))
 		table.insert(list, char.ChildRemoved:Connect(function(child)
-			if child:IsA("Tool") and child.Name == "Knife" then
-				refreshMurdererPositions()
-			end
+			if child:IsA("Tool") and child.Name == "Knife" then refreshMurdererPositions() end
 		end))
 		bump()
 	end))
@@ -1920,7 +1757,6 @@ local function hookPlayerDynamicWatch(plr: Player)
 		end
 		syncLiveStateNow(plr == player)
 	end))
-
 	local bp = plr:FindFirstChildOfClass("Backpack")
 	if bp then
 		table.insert(list, bp.ChildAdded:Connect(function(child)
@@ -1930,35 +1766,26 @@ local function hookPlayerDynamicWatch(plr: Player)
 			if child:IsA("Tool") and child.Name == "Knife" then refreshMurdererPositions() end
 		end))
 	end
-
 	if plr.Character then
 		table.insert(list, plr.Character:GetAttributeChangedSignal("Dead"):Connect(bump))
 		local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-		if hum then
-			hookHumanoidWatch(plr, hum, list)
-		end
+		if hum then hookHumanoidWatch(plr, hum, list) end
 	end
-
 	playerDynamicConns[plr] = list
 end
 
 local function initRoundWatchers()
-	for _, plr in ipairs(Players:GetPlayers()) do
-		hookPlayerDynamicWatch(plr)
-	end
+	for _, plr in ipairs(Players:GetPlayers()) do hookPlayerDynamicWatch(plr) end
 	trackRoundConn(Players.PlayerAdded:Connect(hookPlayerDynamicWatch))
 	trackRoundConn(Players.PlayerRemoving:Connect(function(plr)
 		roundRolesCache[plr.Name] = nil
 		clearPlayerDynamicWatch(plr)
 		syncLiveStateNow(false)
 	end))
-
 	local endNames = { "RoundEnded", "GameEnd", "MatchEnded", "EndRound", "GameOver", "RoundEnd" }
 	local startNames = { "RoundStart", "RoundStarted", "GameStart", "MatchStart", "UpdateRole", "SetRole" }
 	local dataNames = { "UpdatePlayerData", "PlayerDataChanged", "SyncRoles", "RolesUpdated" }
-
 	local seenRemotes: { [Instance]: boolean } = {}
-
 	local function scanRemoteContainer(folder: Instance?)
 		if not folder then return end
 		for _, rem in ipairs(folder:GetDescendants()) do
@@ -1966,32 +1793,22 @@ local function initRoundWatchers()
 				seenRemotes[rem] = true
 				local n = rem.Name
 				if table.find(endNames, n) then
-					trackRoundConn(rem.OnClientEvent:Connect(function()
-						resetRoundState("Status: Round ended — waiting", true)
-					end))
+					trackRoundConn(rem.OnClientEvent:Connect(function() resetRoundState("Status: Round ended — waiting", true) end))
 				elseif table.find(startNames, n) then
 					trackRoundConn(rem.OnClientEvent:Connect(function(a, b)
-						hasReceivedRoleData = true
-						roundActive = true
-						if type(a) == "string" then
-							setCachedPlayerRole(player.Name, a, false)
-						elseif type(b) == "string" then
-							setCachedPlayerRole(player.Name, b, false)
-						end
+						hasReceivedRoleData = true; roundActive = true
+						if type(a) == "string" then setCachedPlayerRole(player.Name, a, false)
+						elseif type(b) == "string" then setCachedPlayerRole(player.Name, b, false) end
 						syncLiveStateNow(false)
 					end))
 				elseif table.find(dataNames, n) then
 					trackRoundConn(rem.OnClientEvent:Connect(function(payload)
-						if ingestPlayerDataPayload(payload) then
-							hasReceivedRoleData = true
-							syncLiveStateNow(false)
-						end
+						if ingestPlayerDataPayload(payload) then hasReceivedRoleData = true; syncLiveStateNow(false) end
 					end))
 				end
 			end
 		end
 	end
-
 	scanRemoteContainer(GameplayRemotes)
 	scanRemoteContainer(Remotes)
 end
@@ -2028,11 +1845,7 @@ end
 
 local function refreshSnowTokenEsp()
 	if isClosed then return end
-	if not espSnowTokenEnabled then
-		clearEspHighlights()
-		return
-	end
-
+	if not espSnowTokenEnabled then clearEspHighlights(); return end
 	local desired: { [Instance]: boolean } = {}
 	local cc = getCoinContainer(true)
 	if cc then
@@ -2042,16 +1855,13 @@ local function refreshSnowTokenEsp()
 			end
 		end
 	end
-
 	for inst, hl in pairs(espHighlights) do
 		if not desired[inst] or not inst.Parent then
 			if hl and hl.Parent then pcall(function() hl:Destroy() end) end
 			espHighlights[inst] = nil
 		end
 	end
-	for inst in pairs(desired) do
-		ensureCoinHighlight(inst)
-	end
+	for inst in pairs(desired) do ensureCoinHighlight(inst) end
 end
 
 EspSnowTokenSwitch.Activated:Connect(function()
@@ -2061,12 +1871,9 @@ EspSnowTokenSwitch.Activated:Connect(function()
 	refreshSnowTokenEsp()
 end)
 
--- === Role ESP игроков ===
+-- === Role ESP ===
 local RoleEsp = {
-	Murderer = false,
-	Sheriff = false,
-	Hero = false,
-	Innocent = false,
+	Murderer = false, Sheriff = false, Hero = false, Innocent = false,
 	lastRefresh = 0,
 	Colors = {
 		Murderer = Color3.fromRGB(255, 60, 60),
@@ -2100,19 +1907,9 @@ end
 function RoleEsp.getRole(plr: Player): string?
 	if plr == player then return nil end
 	local entry = roundRolesCache[plr.Name]
-	if entry and entry.Dead then
-		RoleEsp.heroes[plr] = nil
-		return nil
-	end
-
+	if entry and entry.Dead then RoleEsp.heroes[plr] = nil; return nil end
 	local attrRole = plr:GetAttribute("Role")
-	local role: string? = nil
-	if type(attrRole) == "string" and attrRole ~= "" then
-		role = attrRole
-	elseif entry and entry.Role ~= "" then
-		role = entry.Role
-	end
-
+	local role: string? = (type(attrRole) == "string" and attrRole ~= "") and attrRole or (entry and entry.Role ~= "" and entry.Role or nil)
 	if role == "Sheriff" or role == "Murderer" or role == "Hero" then return role end
 	if role == "Innocent" then
 		if RoleEsp.heroes[plr] or (RoleEsp.isSheriffDead() and RoleEsp.hasTool(plr, "Gun")) then
@@ -2134,72 +1931,42 @@ function RoleEsp.removeEntry(plr: Player)
 end
 
 function RoleEsp.clear()
-	for plr in pairs(RoleEsp.entries) do
-		RoleEsp.removeEntry(plr)
-	end
+	for plr in pairs(RoleEsp.entries) do RoleEsp.removeEntry(plr) end
 	table.clear(RoleEsp.heroes)
 end
 
 function RoleEsp.refresh()
 	if isClosed then return end
-	if not (RoleEsp.Murderer or RoleEsp.Sheriff or RoleEsp.Hero or RoleEsp.Innocent) then
-		RoleEsp.clear()
-		return
-	end
-
+	if not (RoleEsp.Murderer or RoleEsp.Sheriff or RoleEsp.Hero or RoleEsp.Innocent) then RoleEsp.clear(); return end
 	for _, plr in ipairs(Players:GetPlayers()) do
 		local char = plr.Character
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
 		local role = (char and hrp and plr ~= player) and RoleEsp.getRole(plr) or nil
-
 		if role and RoleEsp[role] == true and char and hrp then
 			local e = RoleEsp.entries[plr]
 			if not e or e.Role ~= role or not e.Highlight.Parent or e.Highlight.Parent ~= char then
 				RoleEsp.removeEntry(plr)
 				local hl = Instance.new("Highlight")
-				hl.Adornee = char
-				hl.Parent = char
+				hl.Adornee = char; hl.Parent = char
 				hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-				hl.OutlineColor = Color3.new(1, 1, 1)
-				hl.OutlineTransparency = 0
-				hl.FillTransparency = 0.55
-
+				hl.OutlineColor = Color3.new(1, 1, 1); hl.OutlineTransparency = 0; hl.FillTransparency = 0.55
 				local bb = Instance.new("BillboardGui")
-				bb.Size = UDim2.fromOffset(260, 30)
-				bb.StudsOffset = Vector3.new(0, 3, 0)
-				bb.AlwaysOnTop = true
-				bb.Adornee = (char:FindFirstChild("Head") or hrp) :: BasePart
-				bb.Parent = char
-
+				bb.Size = UDim2.fromOffset(260, 30); bb.StudsOffset = Vector3.new(0, 3, 0)
+				bb.AlwaysOnTop = true; bb.Adornee = (char:FindFirstChild("Head") or hrp) :: BasePart; bb.Parent = char
 				local label = Instance.new("TextLabel")
-				label.Size = UDim2.new(1, 0, 1, 0)
-				label.BackgroundTransparency = 1
-				label.TextSize = 15
-				label.Font = Enum.Font.GothamBold
-				label.TextStrokeTransparency = 0.2
-				label.Parent = bb
-
+				label.Size = UDim2.new(1, 0, 1, 0); label.BackgroundTransparency = 1
+				label.TextSize = 15; label.Font = Enum.Font.GothamBold; label.TextStrokeTransparency = 0.2; label.Parent = bb
 				e = { Highlight = hl, Billboard = bb, Label = label, Role = role }
 				RoleEsp.entries[plr] = e
 			end
-
 			local color = RoleEsp.Colors[role]
-			e.Highlight.OutlineColor = Color3.new(1, 1, 1)
-			e.Highlight.FillColor = color
-			e.Label.TextColor3 = color
-			if role == "Murderer" then
-				e.Label.Text = char:FindFirstChild("Knife") and "[Murderer equips knife]" or "[Murderer]"
-			else
-				e.Label.Text = "[" .. role .. "]"
-			end
+			e.Highlight.FillColor = color; e.Label.TextColor3 = color
+			e.Label.Text = (role == "Murderer" and char:FindFirstChild("Knife")) and "[Murderer equips knife]" or ("[" .. role .. "]")
 		else
 			RoleEsp.removeEntry(plr)
 		end
 	end
-
-	for plr in pairs(RoleEsp.entries) do
-		if plr.Parent == nil then RoleEsp.removeEntry(plr) end
-	end
+	for plr in pairs(RoleEsp.entries) do if plr.Parent == nil then RoleEsp.removeEntry(plr) end end
 end
 
 do
@@ -2207,15 +1974,9 @@ do
 	local _, EspSheriffSwitch, EspSheriffKnob = makeSwitchRow(EspPanel, "EspSheriff", "Esp Sheriff", 5, false)
 	local _, EspHeroSwitch, EspHeroKnob = makeSwitchRow(EspPanel, "EspHero", "Esp Hero", 6, false)
 	local _, EspInnocentSwitch, EspInnocentKnob = makeSwitchRow(EspPanel, "EspInnocent", "Esp Innocent", 7, false)
-
 	local function toggleRoleEsp(role: string, sw: TextButton, knob: Frame)
-		playUiSound(ClickSound)
-		RoleEsp[role] = not RoleEsp[role]
-		setSwitchVisual(sw, knob, RoleEsp[role])
-		RoleEsp.lastRefresh = 0
-		RoleEsp.refresh()
+		playUiSound(ClickSound); RoleEsp[role] = not RoleEsp[role]; setSwitchVisual(sw, knob, RoleEsp[role]); RoleEsp.lastRefresh = 0; RoleEsp.refresh()
 	end
-
 	EspMurdererSwitch.Activated:Connect(function() toggleRoleEsp("Murderer", EspMurdererSwitch, EspMurdererKnob) end)
 	EspSheriffSwitch.Activated:Connect(function() toggleRoleEsp("Sheriff", EspSheriffSwitch, EspSheriffKnob) end)
 	EspHeroSwitch.Activated:Connect(function() toggleRoleEsp("Hero", EspHeroSwitch, EspHeroKnob) end)
@@ -2225,7 +1986,6 @@ end
 -- === Tracer ESP ===
 local activeTargetCoin: Instance? = nil
 local activeTargetPos: Vector3? = nil
-
 local tracerAtt0: Attachment? = nil
 local tracerAtt1: Attachment? = nil
 local tracerBeam: Beam? = nil
@@ -2266,38 +2026,13 @@ local function resolveCoinTarget(entry: Instance): (Instance?, Vector3?)
 end
 
 local function refreshTracerEsp()
-	if isClosed or not espTracerEnabled then
-		clearTracerEsp()
-		return
-	end
-
+	if isClosed or not espTracerEnabled then clearTracerEsp(); return end
 	local char = player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
-	if not hrp or not isAliveCharacter(char) then
-		clearTracerEsp()
-		return
-	end
-
-	if isBagFull() then
-		activeTargetCoin = nil
-		activeTargetPos = nil
-		clearTracerEsp()
-		return
-	end
-
-	local targetVisual: Instance? = nil
-	local targetPos: Vector3? = nil
-
-	if activeTargetCoin and activeTargetCoin.Parent then
-		targetVisual, targetPos = resolveCoinTarget(activeTargetCoin)
-	end
+	if not hrp or not isAliveCharacter(char) or isBagFull() then clearTracerEsp(); return end
+	local targetVisual, targetPos = nil, nil
+	if activeTargetCoin and activeTargetCoin.Parent then targetVisual, targetPos = resolveCoinTarget(activeTargetCoin) end
 	if not targetVisual then
-		activeTargetCoin = nil
-		activeTargetPos = nil
-		targetPos = nil
-	end
-
-	if not targetVisual and not targetPos then
 		local cc = getCoinContainer(false)
 		if cc then
 			local bestDist = math.huge
@@ -2306,75 +2041,34 @@ local function refreshTracerEsp()
 					local vis, pos = resolveCoinTarget(child)
 					if vis and pos then
 						local d = (pos - hrp.Position).Magnitude
-						if d < bestDist then
-							bestDist = d
-							targetVisual = vis
-							targetPos = pos
-						end
+						if d < bestDist then bestDist = d; targetVisual = vis; targetPos = pos end
 					end
 				end
 			end
 		end
 	end
-
-	if not targetPos then
-		clearTracerEsp()
-		return
-	end
-
-	if not tracerAtt0 or not tracerAtt0.Parent then
-		tracerAtt0 = Instance.new("Attachment")
-		tracerAtt0.Name = "CoinTracerStart"
-		tracerAtt0.Parent = hrp
-	end
+	if not targetPos then clearTracerEsp(); return end
+	if not tracerAtt0 or not tracerAtt0.Parent then tracerAtt0 = Instance.new("Attachment"); tracerAtt0.Name = "CoinTracerStart" end
 	tracerAtt0.Parent = hrp
-
-	if not tracerAtt1 or not tracerAtt1.Parent then
-		tracerAtt1 = Instance.new("Attachment")
-		tracerAtt1.Name = "CoinTracerEnd"
-		tracerAtt1.Parent = workspace.Terrain
-	end
+	if not tracerAtt1 or not tracerAtt1.Parent then tracerAtt1 = Instance.new("Attachment"); tracerAtt1.Name = "CoinTracerEnd"; tracerAtt1.Parent = workspace.Terrain end
 	tracerAtt1.WorldPosition = targetPos
-
 	if not tracerBeam or not tracerBeam.Parent then
-		tracerBeam = Instance.new("Beam")
-		tracerBeam.Name = "CoinTracerBeam"
-		tracerBeam.Attachment0 = tracerAtt0
-		tracerBeam.Attachment1 = tracerAtt1
+		tracerBeam = Instance.new("Beam"); tracerBeam.Name = "CoinTracerBeam"
+		tracerBeam.Attachment0 = tracerAtt0; tracerBeam.Attachment1 = tracerAtt1
 		tracerBeam.Color = ColorSequence.new(Color3.fromRGB(45, 195, 255))
-		tracerBeam.Width0 = 0.16
-		tracerBeam.Width1 = 0.16
-		tracerBeam.FaceCamera = true
-		tracerBeam.LightEmission = 0.8
-		tracerBeam.Transparency = NumberSequence.new(0.1)
-		tracerBeam.Parent = workspace.Terrain
+		tracerBeam.Width0 = 0.16; tracerBeam.Width1 = 0.16; tracerBeam.FaceCamera = true
+		tracerBeam.LightEmission = 0.8; tracerBeam.Transparency = NumberSequence.new(0.1); tracerBeam.Parent = workspace.Terrain
 	end
-
 	if not tracerBillboard or not tracerBillboard.Parent then
-		tracerBillboard = Instance.new("BillboardGui")
-		tracerBillboard.Name = "CoinTracerDistGui"
-		tracerBillboard.Size = UDim2.new(0, 120, 0, 26)
-		tracerBillboard.StudsOffset = Vector3.new(0, 2.4, 0)
-		tracerBillboard.AlwaysOnTop = true
-		tracerBillboard.Parent = tracerAtt1
-
-		local lbl = Instance.new("TextLabel")
-		lbl.Size = UDim2.fromScale(1, 1)
-		lbl.BackgroundColor3 = Color3.fromRGB(24, 44, 66)
-		lbl.BackgroundTransparency = 0.25
-		lbl.Font = Enum.Font.GothamBold
-		lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
-		lbl.TextScaled = true
-		lbl.AutoLocalize = false
-		lbl.Parent = tracerBillboard
-		Instance.new("UICorner", lbl).CornerRadius = UDim.new(0, 6)
-		tracerLabel = lbl
+		tracerBillboard = Instance.new("BillboardGui"); tracerBillboard.Name = "CoinTracerDistGui"
+		tracerBillboard.Size = UDim2.new(0, 120, 0, 26); tracerBillboard.StudsOffset = Vector3.new(0, 2.4, 0)
+		tracerBillboard.AlwaysOnTop = true; tracerBillboard.Parent = tracerAtt1
+		local lbl = Instance.new("TextLabel"); lbl.Size = UDim2.fromScale(1, 1); lbl.BackgroundColor3 = Color3.fromRGB(24, 44, 66)
+		lbl.BackgroundTransparency = 0.25; lbl.Font = Enum.Font.GothamBold; lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+		lbl.TextScaled = true; lbl.AutoLocalize = false; lbl.Parent = tracerBillboard
+		Instance.new("UICorner", lbl).CornerRadius = UDim.new(0, 6); tracerLabel = lbl
 	end
-
-	local dist = (targetPos - hrp.Position).Magnitude
-	if tracerLabel then
-		tracerLabel.Text = ("%.1f studs"):format(dist)
-	end
+	if tracerLabel then tracerLabel.Text = ("%.1f studs"):format((targetPos - hrp.Position).Magnitude) end
 end
 
 CoinTracerSwitch.Activated:Connect(function()
@@ -2384,16 +2078,12 @@ CoinTracerSwitch.Activated:Connect(function()
 	refreshTracerEsp()
 end)
 
--- === Поиск мардера по кэшу ===
+-- === Поиск мардера и NoClip ===
 local function getClosestMurderer(pos: Vector3): (Vector3?, number)
-	local closestPos: Vector3? = nil
-	local closestDist = math.huge
+	local closestPos, closestDist = nil, math.huge
 	for _, mPos in ipairs(liveMurdererPositions) do
 		local d = (mPos - pos).Magnitude
-		if d < closestDist then
-			closestDist = d
-			closestPos = mPos
-		end
+		if d < closestDist then closestDist = d; closestPos = mPos end
 	end
 	return closestPos, closestDist
 end
@@ -2404,83 +2094,49 @@ local function isPositionNearMurderer(pos: Vector3, radius: number): boolean
 	return dist < radius
 end
 
--- === Лёгкий NoClip ===
 local function registerNoClipPart(part: Instance)
 	if part:IsA("BasePart") then
-		if noclipSnapshot[part] == nil then
-			noclipSnapshot[part] = part.CanCollide
-			table.insert(noclipParts, part)
-		end
+		if noclipSnapshot[part] == nil then noclipSnapshot[part] = part.CanCollide; table.insert(noclipParts, part) end
 		part.CanCollide = false
 	end
 end
 
 local function applyAutoFarmNoClip(char: Model)
 	if not noclipActive then
-		table.clear(noclipParts)
-		table.clear(noclipSnapshot)
-		for _, part in ipairs(char:GetDescendants()) do
-			registerNoClipPart(part)
-		end
+		table.clear(noclipParts); table.clear(noclipSnapshot)
+		for _, part in ipairs(char:GetDescendants()) do registerNoClipPart(part) end
 		if charDescAddedConn then charDescAddedConn:Disconnect() end
-		charDescAddedConn = char.DescendantAdded:Connect(function(desc)
-			if noclipActive then registerNoClipPart(desc) end
-		end)
+		charDescAddedConn = char.DescendantAdded:Connect(function(desc) if noclipActive then registerNoClipPart(desc) end end)
 		noclipActive = true
 	end
-
 	if not noclipConn then
 		noclipConn = RunService.Stepped:Connect(function()
 			if not noclipActive then return end
 			for i = #noclipParts, 1, -1 do
 				local part = noclipParts[i]
-				if part and part.Parent then
-					part.CanCollide = false
-				else
-					table.remove(noclipParts, i)
-				end
+				if part and part.Parent then part.CanCollide = false else table.remove(noclipParts, i) end
 			end
 		end)
 	end
 end
 
--- === Стабилизация полёта ===
 local function ensureFlightStabilizers(hrp: BasePart, hum: Humanoid)
-	if alignAttachment and alignAttachment.Parent ~= hrp then
-		clearFlightStabilizers(hrp.Parent :: Model?)
-	end
-
+	if alignAttachment and alignAttachment.Parent ~= hrp then clearFlightStabilizers(hrp.Parent :: Model?) end
 	if savedPlatformStand == nil then savedPlatformStand = hum.PlatformStand end
 	hum.PlatformStand = true
-
 	if not alignAttachment then
-		local att = Instance.new("Attachment")
-		att.Name = "MM2AutoFarmAtt"
-		att.Parent = hrp
-		alignAttachment = att
+		local att = Instance.new("Attachment"); att.Name = "MM2AutoFarmAtt"; att.Parent = hrp; alignAttachment = att
 	end
-
 	if not alignOrientation then
-		local ao = Instance.new("AlignOrientation")
-		ao.Name = "MM2AutoFarmAlign"
-		ao.Mode = Enum.OrientationAlignmentMode.OneAttachment
-		ao.Attachment0 = alignAttachment
-		ao.RigidityEnabled = true
-		ao.MaxTorque = math.huge
-		ao.Responsiveness = 200
-		ao.CFrame = hrp.CFrame
-		ao.Parent = hrp
+		local ao = Instance.new("AlignOrientation"); ao.Name = "MM2AutoFarmAlign"
+		ao.Mode = Enum.OrientationAlignmentMode.OneAttachment; ao.Attachment0 = alignAttachment
+		ao.RigidityEnabled = true; ao.MaxTorque = math.huge; ao.Responsiveness = 200; ao.CFrame = hrp.CFrame; ao.Parent = hrp
 		alignOrientation = ao
 	end
-
 	if not alignVelocity then
-		local lv = Instance.new("LinearVelocity")
-		lv.Name = "MM2AutoFarmVel"
-		lv.Attachment0 = alignAttachment
-		lv.RelativeTo = Enum.ActuatorRelativeTo.World
-		lv.MaxForce = math.huge
-		lv.VectorVelocity = Vector3.zero
-		lv.Parent = hrp
+		local lv = Instance.new("LinearVelocity"); lv.Name = "MM2AutoFarmVel"
+		lv.Attachment0 = alignAttachment; lv.RelativeTo = Enum.ActuatorRelativeTo.World
+		lv.MaxForce = math.huge; lv.VectorVelocity = Vector3.zero; lv.Parent = hrp
 		alignVelocity = lv
 	end
 end
@@ -2490,27 +2146,21 @@ local function updateFlightStep(hrp: BasePart, hum: Humanoid, lookPos: Vector3, 
 	if alignVelocity then alignVelocity.VectorVelocity = velocity end
 	if alignOrientation then
 		local flatTarget = Vector3.new(lookPos.X, hrp.Position.Y, lookPos.Z)
-		if (flatTarget - hrp.Position).Magnitude > 0.05 then
-			alignOrientation.CFrame = CFrame.lookAt(hrp.Position, flatTarget)
-		end
+		if (flatTarget - hrp.Position).Magnitude > 0.05 then alignOrientation.CFrame = CFrame.lookAt(hrp.Position, flatTarget) end
 	end
 	hrp.AssemblyAngularVelocity = Vector3.zero
 end
 
 local function beginFlight(char: Model, hum: Humanoid, hrp: BasePart)
-	applyAutoFarmNoClip(char)
-	setManualControlsLocked(true)
-	ensureFlightStabilizers(hrp, hum)
-	disableFlightAnimations(char, hum)
+	applyAutoFarmNoClip(char); setManualControlsLocked(true); ensureFlightStabilizers(hrp, hum); disableFlightAnimations(char, hum)
 end
 
--- === Монеты ===
+-- === Монеты и полёт ===
 local function isCoinAvailable(entry: Instance): boolean
 	if not entry or not entry.Parent then return false end
 	local now = os.clock()
 	local exp = collectedCoins[entry]
 	if exp and now < exp then return false end
-
 	local visual, pos = resolveCoinTarget(entry)
 	if not visual or not pos then return false end
 	local vExp = collectedCoins[visual]
@@ -2523,12 +2173,7 @@ end
 local function findNearestCoin(origin: Vector3, radiusLimit: number?): (Instance?, Vector3?, number)
 	local container = getCoinContainer(true)
 	if not container then return nil, nil, math.huge end
-
-	local bestCoin: Instance? = nil
-	local bestPos: Vector3? = nil
-	local bestScore = math.huge
-	local bestDist = math.huge
-
+	local bestCoin, bestPos, bestScore, bestDist = nil, nil, math.huge, math.huge
 	for _, child in ipairs(container:GetChildren()) do
 		if (child.Name == "Coin_Server" or child.Name == "CoinVisual") and isCoinAvailable(child) then
 			local visual, pos = resolveCoinTarget(child)
@@ -2537,12 +2182,7 @@ local function findNearestCoin(origin: Vector3, radiusLimit: number?): (Instance
 				if not radiusLimit or dist <= radiusLimit then
 					local dangerPenalty = isPositionNearMurderer(pos, CONFIG.MurdererEscapeRadius) and 10000 or 0
 					local score = dist + dangerPenalty
-					if score < bestScore then
-						bestScore = score
-						bestDist = dist
-						bestCoin = child
-						bestPos = pos
-					end
+					if score < bestScore then bestScore = score; bestDist = dist; bestCoin = child; bestPos = pos end
 				end
 			end
 		end
@@ -2550,24 +2190,15 @@ local function findNearestCoin(origin: Vector3, radiusLimit: number?): (Instance
 	return bestCoin, bestPos, bestDist
 end
 
--- === Побег только когда мардер < 9 studs ===
 local function escapeFromMurderer(sessionId: number, epochAtStart: number, char: Model, hrp: BasePart, hum: Humanoid)
 	beginFlight(char, hum, hrp)
-
 	setStatusText("Status: ESCAPING MURDERER (<9)!")
-	local escapeTimer = 0
-	local lastScan = os.clock()
-
+	local escapeTimer, lastScan = 0, os.clock()
 	while autoFarmEnabled and not isClosed and sessionId == farmSessionId and epochAtStart == roundEpoch and avoidMurdererEnabled do
 		local now = os.clock()
-		if now - lastScan >= 0.1 then
-			lastScan = now
-			refreshMurdererPositions()
-		end
+		if now - lastScan >= 0.1 then lastScan = now; refreshMurdererPositions() end
 		local mPos, mDist = getClosestMurderer(hrp.Position)
-		if not mPos or mDist >= CONFIG.MurdererSafeRadius or escapeTimer > 1.4 then break end
-		if not isAliveCharacter(char) or isBagFull() then break end
-
+		if not mPos or mDist >= CONFIG.MurdererSafeRadius or escapeTimer > 1.4 or not isAliveCharacter(char) or isBagFull() then break end
 		local awayVec = hrp.Position - mPos
 		if farmMethod == "Underground" then awayVec = Vector3.new(awayVec.X, 0, awayVec.Z) end
 		local awayDir = awayVec.Magnitude > 0.05 and awayVec.Unit or Vector3.new(1, 0, 0)
@@ -2575,20 +2206,16 @@ local function escapeFromMurderer(sessionId: number, epochAtStart: number, char:
 		updateFlightStep(hrp, hum, hrp.Position + escapeDir * 10, escapeDir * CONFIG.EscapeSpeed)
 		escapeTimer += RunService.Heartbeat:Wait()
 	end
-
 	if alignVelocity and alignVelocity.Parent then alignVelocity.VectorVelocity = Vector3.zero end
 end
 
--- === Методы фарма: Underground / Teleport ===
 local floorRayParams = RaycastParams.new()
 floorRayParams.FilterType = Enum.RaycastFilterType.Exclude
 floorRayParams.IgnoreWater = true
 
 local function getFloorY(coinPos: Vector3, char: Model): number?
 	local ignore: { Instance } = { char }
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p.Character then table.insert(ignore, p.Character) end
-	end
+	for _, p in ipairs(Players:GetPlayers()) do if p.Character then table.insert(ignore, p.Character) end end
 	if cachedCoinContainer then table.insert(ignore, cachedCoinContainer) end
 	floorRayParams.FilterDescendantsInstances = ignore
 	local hit = workspace:Raycast(coinPos + Vector3.new(0, 3, 0), Vector3.new(0, -80, 0), floorRayParams)
@@ -2598,13 +2225,8 @@ end
 local function getUndergroundPos(coinPos: Vector3, floorY: number?, char: Model, hrp: BasePart): Vector3
 	local headTopOffset = 2.6
 	local head = char:FindFirstChild("Head")
-	if head and head:IsA("BasePart") then
-		headTopOffset = math.clamp((head.Position.Y + head.Size.Y / 2) - hrp.Position.Y, 1, 4)
-	end
-	local headTopY = coinPos.Y
-	if floorY then
-		headTopY = math.min(coinPos.Y, floorY - CONFIG.UndergroundMargin)
-	end
+	if head and head:IsA("BasePart") then headTopOffset = math.clamp((head.Position.Y + head.Size.Y / 2) - hrp.Position.Y, 1, 4) end
+	local headTopY = floorY and math.min(coinPos.Y, floorY - CONFIG.UndergroundMargin) or coinPos.Y
 	return Vector3.new(coinPos.X, headTopY - headTopOffset, coinPos.Z)
 end
 
@@ -2616,30 +2238,18 @@ local function pokeCoinTouch(char: Model, coinEntry: Instance)
 	local function collect(inst: Instance?)
 		if not inst then return end
 		if inst:IsA("BasePart") then table.insert(parts, inst) end
-		for _, d in ipairs(inst:GetDescendants()) do
-			if d:IsA("BasePart") then table.insert(parts, d) end
-		end
+		for _, d in ipairs(inst:GetDescendants()) do if d:IsA("BasePart") then table.insert(parts, d) end end
 	end
 	collect(coinEntry)
-	if coinEntry.Name == "CoinVisual" and coinEntry.Parent and coinEntry.Parent.Name == "Coin_Server" then
-		collect(coinEntry.Parent)
-	end
-	for _, part in ipairs(parts) do
-		pcall(function()
-			firetouchinterest(hrp, part, 0)
-			firetouchinterest(hrp, part, 1)
-		end)
-	end
+	if coinEntry.Name == "CoinVisual" and coinEntry.Parent and coinEntry.Parent.Name == "Coin_Server" then collect(coinEntry.Parent) end
+	for _, part in ipairs(parts) do pcall(function() firetouchinterest(hrp, part, 0); firetouchinterest(hrp, part, 1) end) end
 end
 
 local manualAnchorCFrame: CFrame? = nil
 local autoAnchorCFrame: CFrame? = nil
-local anchorSearching = false
-local anchorSearchDone = false
+local anchorSearching, anchorSearchDone = false, false
 
-local function isBluish(c: Color3): boolean
-	return c.B > c.R + 0.12 and c.B >= c.G - 0.08
-end
+local function isBluish(c: Color3): boolean return c.B > c.R + 0.12 and c.B >= c.G - 0.08 end
 
 local function searchFountainAnchor()
 	if anchorSearching or anchorSearchDone then return end
@@ -2652,12 +2262,9 @@ local function searchFountainAnchor()
 			n += 1
 			if n % 3000 == 0 then task.wait() end
 			if inst:IsA("BasePart") and inst.Material == Enum.Material.Ice and inst.Transparency < 1 then
-				if inst.BrickColor.Name == "Baby blue" or isBluish(inst.Color) then
-					table.insert(candidates, inst)
-				end
+				if inst.BrickColor.Name == "Baby blue" or isBluish(inst.Color) then table.insert(candidates, inst) end
 			end
 		end
-
 		local mapCenter: Vector3? = nil
 		local map = workspace:FindFirstChild("Map")
 		if map and map:IsA("Model") then
@@ -2669,27 +2276,17 @@ local function searchFountainAnchor()
 			for _, p in ipairs(candidates) do sum += p.Position end
 			mapCenter = sum / #candidates
 		end
-
-		local best: BasePart? = nil
-		local bestDist = math.huge
+		local best, bestDist = nil, math.huge
 		for _, part in ipairs(candidates) do
 			local d = mapCenter and (part.Position - mapCenter).Magnitude or 0
-			if d < bestDist then
-				bestDist = d
-				best = part
-			end
+			if d < bestDist then bestDist = d; best = part end
 		end
-
 		if best then
-			local cf = best.CFrame
-			local s = best.Size
-			local halfY = math.abs(cf.RightVector.Y) * s.X / 2
-				+ math.abs(cf.UpVector.Y) * s.Y / 2
-				+ math.abs(cf.LookVector.Y) * s.Z / 2
+			local cf, s = best.CFrame, best.Size
+			local halfY = math.abs(cf.RightVector.Y) * s.X / 2 + math.abs(cf.UpVector.Y) * s.Y / 2 + math.abs(cf.LookVector.Y) * s.Z / 2
 			autoAnchorCFrame = CFrame.new(best.Position.X, best.Position.Y + halfY + 3.2, best.Position.Z)
 		end
-		anchorSearchDone = true
-		anchorSearching = false
+		anchorSearchDone = true; anchorSearching = false
 	end)
 end
 
@@ -2705,30 +2302,15 @@ local teleportLastCoinPos: Vector3? = nil
 
 local function teleportFarmStep(sessionId: number, epochAtStart: number, char: Model, hum: Humanoid, hrp: BasePart)
 	local anchor = getFountainAnchor()
-	if not anchor then
-		cleanupFlightState(char)
-		setStatusText("Status: Searching fountain... (or press Set Anchor)")
-		task.wait(0.35)
-		return
-	end
-
+	if not anchor then cleanupFlightState(char); setStatusText("Status: Searching fountain... (or press Set Anchor)"); task.wait(0.35); return end
 	beginFlight(char, hum, hrp)
-
 	local function stillValid(): boolean
-		return autoFarmEnabled and not isClosed and sessionId == farmSessionId
-			and epochAtStart == roundEpoch and isAliveCharacter(char) and farmMethod == "Teleport"
+		return autoFarmEnabled and not isClosed and sessionId == farmSessionId and epochAtStart == roundEpoch and isAliveCharacter(char) and farmMethod == "Teleport"
 	end
-
 	if (hrp.Position - anchor.Position).Magnitude > 3 then
-		if not teleportReturnCFrame and (hrp.Position - anchor.Position).Magnitude > 40 then
-			teleportReturnCFrame = hrp.CFrame
-		end
-		pcall(function()
-			hrp.CFrame = anchor
-			hrp.AssemblyLinearVelocity = Vector3.zero
-		end)
+		if not teleportReturnCFrame and (hrp.Position - anchor.Position).Magnitude > 40 then teleportReturnCFrame = hrp.CFrame end
+		pcall(function() hrp.CFrame = anchor; hrp.AssemblyLinearVelocity = Vector3.zero end)
 	end
-
 	local waitStart = os.clock()
 	while stillValid() and (os.clock() - lastTeleportTick) < teleportCooldown do
 		if (os.clock() - waitStart) > (CONFIG.TeleportCooldownMax + 1) then break end
@@ -2736,107 +2318,56 @@ local function teleportFarmStep(sessionId: number, epochAtStart: number, char: M
 		RunService.Heartbeat:Wait()
 	end
 	if not stillValid() or isBagFull() then return end
-
 	local coin, pos = findNearestCoin(teleportLastCoinPos or anchor.Position, nil)
-	if not coin or not pos then
-		activeTargetCoin = nil
-		activeTargetPos = nil
-		setStatusText("Status: Waiting safe CoinVisual...")
-		task.wait(0.2)
-		return
-	end
-	activeTargetCoin = coin
-	activeTargetPos = pos
+	if not coin or not pos then activeTargetCoin = nil; activeTargetPos = nil; setStatusText("Status: Waiting safe CoinVisual..."); task.wait(0.2); return end
+	activeTargetCoin = coin; activeTargetPos = pos
 	if avoidMurdererEnabled and isPositionNearMurderer(pos, CONFIG.MurdererEscapeRadius) then
-		collectedCoins[coin] = os.clock() + 1.0
-		task.wait(0.05)
-		return
+		collectedCoins[coin] = os.clock() + 1.0; task.wait(0.05); return
 	end
-
-	pcall(function()
-		hrp.CFrame = CFrame.new(pos)
-		hrp.AssemblyLinearVelocity = Vector3.zero
-	end)
+	pcall(function() hrp.CFrame = CFrame.new(pos); hrp.AssemblyLinearVelocity = Vector3.zero end)
 	pokeCoinTouch(char, coin)
-
 	local holdElapsed = 0
 	while stillValid() and holdElapsed < CONFIG.TeleportHoldTime do
-		updateFlightStep(hrp, hum, pos, Vector3.zero)
-		pokeCoinTouch(char, coin)
-		holdElapsed += RunService.Heartbeat:Wait()
+		updateFlightStep(hrp, hum, pos, Vector3.zero); pokeCoinTouch(char, coin); holdElapsed += RunService.Heartbeat:Wait()
 	end
-
-	if stillValid() and hrp.Parent then
-		pcall(function()
-			hrp.CFrame = anchor
-			hrp.AssemblyLinearVelocity = Vector3.zero
-		end)
-	end
-
-	lastTeleportTick = os.clock()
-	teleportLastCoinPos = pos
+	if stillValid() and hrp.Parent then pcall(function() hrp.CFrame = anchor; hrp.AssemblyLinearVelocity = Vector3.zero end) end
+	lastTeleportTick = os.clock(); teleportLastCoinPos = pos
 	local exp = os.clock() + CONFIG.CoinBlacklistTTL
 	collectedCoins[coin] = exp
 	local visual = resolveCoinTarget(coin)
 	if visual then collectedCoins[visual] = exp end
 end
 
--- === Полёт к монете с защитой от застревания ===
 local function flyToCoin(sessionId: number, epochAtStart: number, coinEntry: Instance, underground: boolean?): boolean
 	local char = player.Character
 	if not isAliveCharacter(char) then return false end
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	local hrp = char:FindFirstChild("HumanoidRootPart") :: BasePart?
 	if not hum or not hrp then return false end
-
 	local visual, targetPos = resolveCoinTarget(coinEntry)
 	if not visual or not targetPos or not isCoinAvailable(coinEntry) then return false end
-
-	activeTargetCoin = visual
-	activeTargetPos = targetPos
+	activeTargetCoin = visual; activeTargetPos = targetPos
 	beginFlight(char, hum, hrp)
-
-	local floorY: number? = nil
-	if underground and targetPos then floorY = getFloorY(targetPos, char) end
-
-	local elapsed = 0
-	local touchTicks = 0
-	local stuckTimer = 0
-	local lastPos = hrp.Position
-
+	local floorY = underground and getFloorY(targetPos, char) or nil
+	local elapsed, touchTicks, stuckTimer, lastPos = 0, 0, 0, hrp.Position
 	while autoFarmEnabled and not isClosed and sessionId == farmSessionId and epochAtStart == roundEpoch do
-		if fullBagActionActive or isBagFull() then
-			cleanupFlightState(char)
-			return false
-		end
-		local roundOk = canFarmThisRound()
-		if not roundOk or not isAliveCharacter(player.Character) then
-			cleanupFlightState(char)
-			return false
+		if fullBagActionActive or isBagFull() or not canFarmThisRound() or not isAliveCharacter(player.Character) then
+			cleanupFlightState(char); return false
 		end
 		if avoidMurdererEnabled then
 			local _, mDist = getClosestMurderer(hrp.Position)
-			if mDist < CONFIG.MurdererEscapeRadius then
-				escapeFromMurderer(sessionId, epochAtStart, char, hrp, hum)
-				return false
-			end
+			if mDist < CONFIG.MurdererEscapeRadius then escapeFromMurderer(sessionId, epochAtStart, char, hrp, hum); return false end
 		end
 		if not isCoinAvailable(coinEntry) then
 			if alignVelocity and alignVelocity.Parent then alignVelocity.VectorVelocity = Vector3.zero end
 			return true
 		end
-
 		local _, updatedPos = resolveCoinTarget(coinEntry)
 		targetPos = updatedPos or targetPos
-		activeTargetCoin = visual
-		activeTargetPos = targetPos
-
-		local flightPos = targetPos
-		if underground then flightPos = getUndergroundPos(targetPos, floorY, char, hrp) end
+		activeTargetCoin = visual; activeTargetPos = targetPos
+		local flightPos = underground and getUndergroundPos(targetPos, floorY, char, hrp) or targetPos
 		local toTarget = flightPos - hrp.Position
-		local dist = toTarget.Magnitude
-
-		if dist <= CONFIG.ArrivalRadius then
+		if toTarget.Magnitude <= CONFIG.ArrivalRadius then
 			updateFlightStep(hrp, hum, flightPos, toTarget * 6)
 			touchTicks += 1
 			if underground and touchTicks == 1 then pokeCoinTouch(char, coinEntry) end
@@ -2845,51 +2376,28 @@ local function flyToCoin(sessionId: number, epochAtStart: number, coinEntry: Ins
 				return true
 			end
 		else
-			local speed = math.clamp(farmSpeed, CONFIG.FarmSpeedMin, CONFIG.FarmSpeedMax)
-			updateFlightStep(hrp, hum, flightPos, toTarget.Unit * speed)
+			updateFlightStep(hrp, hum, flightPos, toTarget.Unit * math.clamp(farmSpeed, CONFIG.FarmSpeedMin, CONFIG.FarmSpeedMax))
 		end
-
 		local stepDt = RunService.Heartbeat:Wait()
 		elapsed += stepDt
-
-		local moved = (hrp.Position - lastPos).Magnitude
-		if moved < 0.35 then
-			stuckTimer += stepDt
-		else
-			stuckTimer = 0
-			lastPos = hrp.Position
-		end
-
+		if (hrp.Position - lastPos).Magnitude < 0.35 then stuckTimer += stepDt else stuckTimer = 0; lastPos = hrp.Position end
 		if stuckTimer > 1.8 or elapsed > CONFIG.CoinTimeout then
 			local exp = os.clock() + CONFIG.CoinBlacklistTTL
-			collectedCoins[coinEntry] = exp
-			if visual then collectedCoins[visual] = exp end
+			collectedCoins[coinEntry] = exp; if visual then collectedCoins[visual] = exp end
 			if alignVelocity and alignVelocity.Parent then alignVelocity.VectorVelocity = Vector3.zero end
 			return false
 		end
 	end
-
 	cleanupFlightState(char)
 	return false
 end
 
--- === Управление AutoFarm ===
 local function stopAutoFarm(statusMsg: string?)
-	autoFarmEnabled = false
-	activeTargetCoin = nil
-	activeTargetPos = nil
-	farmRunId += 1
-	farmSessionId += 1
-	cleanupFlightState(player.Character)
+	autoFarmEnabled = false; activeTargetCoin = nil; activeTargetPos = nil
+	farmRunId += 1; farmSessionId += 1; cleanupFlightState(player.Character)
 	if teleportReturnCFrame then
-		local rc = player.Character
-		local rh = rc and rc:FindFirstChild("HumanoidRootPart")
-		if rh and isAliveCharacter(rc) then
-			pcall(function()
-				rh.CFrame = teleportReturnCFrame
-				rh.AssemblyLinearVelocity = Vector3.zero
-			end)
-		end
+		local rc = player.Character; local rh = rc and rc:FindFirstChild("HumanoidRootPart")
+		if rh and isAliveCharacter(rc) then pcall(function() rh.CFrame = teleportReturnCFrame; rh.AssemblyLinearVelocity = Vector3.zero end) end
 		teleportReturnCFrame = nil
 	end
 	setSwitchVisual(AutoFarmSwitch, AutoFarmKnob, false)
@@ -2898,220 +2406,92 @@ end
 
 local function startAutoFarm()
 	if isClosed then return end
-	if autoFarmEnabled then
-		stopAutoFarm("Status: Restarting...")
-		task.wait(0.05)
-	end
-	autoFarmEnabled = true
-	farmRunId += 1
-	farmSessionId += 1
+	if autoFarmEnabled then stopAutoFarm("Status: Restarting..."); task.wait(0.05) end
+	autoFarmEnabled = true; farmRunId += 1; farmSessionId += 1
 	local myRun = farmRunId
-	cachedCoinContainer = nil
-	activeCoinContainerRef = nil
-	cleanupFlightState(player.Character)
-
-	setSwitchVisual(AutoFarmSwitch, AutoFarmKnob, true)
-	syncLiveStateNow(true)
-
+	cachedCoinContainer = nil; activeCoinContainerRef = nil; cleanupFlightState(player.Character)
+	setSwitchVisual(AutoFarmSwitch, AutoFarmKnob, true); syncLiveStateNow(true)
 	task.spawn(function()
-		local clusterAnchor: Vector3? = nil
-		local lastEpochSeen = roundEpoch
-		local lastChar: Model? = player.Character
-		local lastMethodSeen = farmMethod
-
+		local clusterAnchor: Vector3? = nil; local lastEpochSeen = roundEpoch; local lastChar = player.Character; local lastMethodSeen = farmMethod
 		while autoFarmEnabled and myRun == farmRunId and not isClosed do
-			if player.Character ~= lastChar then
-				cleanupFlightState(lastChar)
-				lastChar = player.Character
-				teleportReturnCFrame = nil
-				clusterAnchor = nil
-				activeTargetCoin = nil
-				activeTargetPos = nil
-			end
-
-			if farmMethod ~= lastMethodSeen then
-				cleanupFlightState(player.Character)
-				clusterAnchor = nil
-				activeTargetCoin = nil
-				activeTargetPos = nil
-				lastMethodSeen = farmMethod
-			end
-
-			if roundEpoch ~= lastEpochSeen then
-				clusterAnchor = nil
-				lastEpochSeen = roundEpoch
-			end
-
-			if fullBagActionActive then
-				cleanupFlightState(player.Character)
-				task.wait(0.1)
-				continue
-			end
-
+			if player.Character ~= lastChar then cleanupFlightState(lastChar); lastChar = player.Character; teleportReturnCFrame = nil; clusterAnchor = nil; activeTargetCoin = nil; activeTargetPos = nil end
+			if farmMethod ~= lastMethodSeen then cleanupFlightState(player.Character); clusterAnchor = nil; activeTargetCoin = nil; activeTargetPos = nil; lastMethodSeen = farmMethod end
+			if roundEpoch ~= lastEpochSeen then clusterAnchor = nil; lastEpochSeen = roundEpoch end
+			if fullBagActionActive then cleanupFlightState(player.Character); task.wait(0.1); continue end
 			local roundOk, roundReason = canFarmThisRound()
-			if not roundOk then
-				cleanupFlightState(player.Character)
-				setStatusText(roundReason)
-				task.wait(0.12)
-				continue
-			end
-
+			if not roundOk then cleanupFlightState(player.Character); setStatusText(roundReason); task.wait(0.12); continue end
 			local container = getCoinContainer(true)
-			if not container then
-				cleanupFlightState(player.Character)
-				setStatusText("Status: Waiting CoinContainer...")
-				task.wait(0.2)
-				continue
-			end
-
-			if isBagFull() then
-				cleanupFlightState(player.Character)
-				setStatusText("Status: Bag FULL — waiting next round")
-				task.wait(0.5)
-				continue
-			end
-
-			local char = player.Character
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
-			if not hrp or not hum then
-				cleanupFlightState(char)
-				task.wait(0.1)
-				continue
-			end
-
-			if farmMethod == "Teleport" then
-				setStatusText(roundReason)
-				teleportFarmStep(farmSessionId, roundEpoch, char, hum, hrp)
-				continue
-			end
-
+			if not container then cleanupFlightState(player.Character); setStatusText("Status: Waiting CoinContainer..."); task.wait(0.2); continue end
+			if isBagFull() then cleanupFlightState(player.Character); setStatusText("Status: Bag FULL — waiting next round"); task.wait(0.5); continue end
+			local char = player.Character; local hum = char and char:FindFirstChildOfClass("Humanoid"); local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+			if not hrp or not hum then cleanupFlightState(char); task.wait(0.1); continue end
+			if farmMethod == "Teleport" then setStatusText(roundReason); teleportFarmStep(farmSessionId, roundEpoch, char, hum, hrp); continue end
 			if avoidMurdererEnabled then
 				local _, mDist = getClosestMurderer(hrp.Position)
-				if mDist < CONFIG.MurdererEscapeRadius then
-					escapeFromMurderer(farmSessionId, roundEpoch, char, hrp, hum)
-					task.wait()
-					continue
-				end
+				if mDist < CONFIG.MurdererEscapeRadius then escapeFromMurderer(farmSessionId, roundEpoch, char, hrp, hum); task.wait(); continue end
 			end
-
-			local targetCoin: Instance? = nil
-			local targetPos: Vector3? = nil
-
-			if clusterAnchor then
-				targetCoin, targetPos = findNearestCoin(clusterAnchor, CONFIG.ClusterRadius)
-			end
-			if not targetCoin then
-				clusterAnchor = nil
-				targetCoin, targetPos = findNearestCoin(hrp.Position, nil)
-			end
-
-			if not targetCoin or not targetPos then
-				activeTargetCoin = nil
-				activeTargetPos = nil
-				cleanupFlightState(char)
-				setStatusText("Status: Waiting safe CoinVisual...")
-				task.wait(0.15)
-				continue
-			end
-
-			activeTargetCoin = targetCoin
-			activeTargetPos = targetPos
-			setStatusText(roundReason)
+			local targetCoin, targetPos = nil, nil
+			if clusterAnchor then targetCoin, targetPos = findNearestCoin(clusterAnchor, CONFIG.ClusterRadius) end
+			if not targetCoin then clusterAnchor = nil; targetCoin, targetPos = findNearestCoin(hrp.Position, nil) end
+			if not targetCoin or not targetPos then activeTargetCoin = nil; activeTargetPos = nil; cleanupFlightState(char); setStatusText("Status: Waiting safe CoinVisual..."); task.wait(0.15); continue end
+			activeTargetCoin = targetCoin; activeTargetPos = targetPos; setStatusText(roundReason)
 			local reached = flyToCoin(farmSessionId, roundEpoch, targetCoin, farmMethod == "Underground")
 			if not reached then task.wait(0.03) end
 			if reached and roundEpoch == lastEpochSeen then
 				local exp = os.clock() + CONFIG.CoinBlacklistTTL
 				collectedCoins[targetCoin] = exp
-				local visual, _ = resolveCoinTarget(targetCoin)
+				local visual = resolveCoinTarget(targetCoin)
 				if visual then collectedCoins[visual] = exp end
 				clusterAnchor = targetPos
 			end
 		end
-
 		if myRun == farmRunId or not autoFarmEnabled then cleanupFlightState(player.Character) end
 	end)
 end
 
--- ===================== FARM METHOD (аккордеон) =====================
+-- === Farm Method ===
 local function updateMethodUI()
 	MethodHeader.Text = ("Farm method: %s  [%s]"):format(farmMethod, MethodBody.Visible and "-" or "+")
-	for name, b in pairs(MethodButtons) do
-		b.BackgroundColor3 = (name == farmMethod) and METHOD_ACTIVE_COLOR or METHOD_INACTIVE_COLOR
-	end
+	for name, b in pairs(MethodButtons) do b.BackgroundColor3 = (name == farmMethod) and METHOD_ACTIVE_COLOR or METHOD_INACTIVE_COLOR end
 end
 
 local function setFarmMethod(name: string)
 	if farmMethod == name then return end
-	local wasRunning = autoFarmEnabled
-	farmSessionId += 1
-	cleanupFlightState(player.Character)
-	farmMethod = name
+	local wasRunning = autoFarmEnabled; farmSessionId += 1; cleanupFlightState(player.Character); farmMethod = name
 	if name == "Teleport" then
-		if not (manualAnchorCFrame or autoAnchorCFrame) then
-			anchorSearchDone = false
-			anchorSearching = false
-		end
+		if not (manualAnchorCFrame or autoAnchorCFrame) then anchorSearchDone = false; anchorSearching = false end
 		searchFountainAnchor()
 	end
 	updateMethodUI()
-	if wasRunning then
-		setStatusText("Status: Switching method...")
-		startAutoFarm()
-	end
+	if wasRunning then setStatusText("Status: Switching method..."); startAutoFarm() end
 end
 
-MethodHeader.Activated:Connect(function()
-	playUiSound(ClickSound)
-	MethodBody.Visible = not MethodBody.Visible
-	updateMethodUI()
-end)
-
-for name, b in pairs(MethodButtons) do
-	b.Activated:Connect(function()
-		playUiSound(ClickSound)
-		setFarmMethod(name)
-	end)
-end
+MethodHeader.Activated:Connect(function() playUiSound(ClickSound); MethodBody.Visible = not MethodBody.Visible; updateMethodUI() end)
+for name, b in pairs(MethodButtons) do b.Activated:Connect(function() playUiSound(ClickSound); setFarmMethod(name) end) end
 
 SetAnchorBtn.Activated:Connect(function()
 	playUiSound(ClickSound)
-	local c = player.Character
-	local h = c and c:FindFirstChild("HumanoidRootPart")
+	local c = player.Character; local h = c and c:FindFirstChild("HumanoidRootPart")
 	if h and isAliveCharacter(c) then
-		local params = RaycastParams.new()
-		params.FilterType = Enum.RaycastFilterType.Exclude
-		params.FilterDescendantsInstances = { c }
+		local params = RaycastParams.new(); params.FilterType = Enum.RaycastFilterType.Exclude; params.FilterDescendantsInstances = { c }
 		local hit = workspace:Raycast(h.Position, Vector3.new(0, -20, 0), params)
 		local floorY = hit and hit.Position.Y or (h.Position.Y - 3)
 		local pos = Vector3.new(h.Position.X, floorY + 3.2, h.Position.Z)
-		local look = h.CFrame.LookVector
-		local flat = Vector3.new(look.X, 0, look.Z)
+		local look = h.CFrame.LookVector; local flat = Vector3.new(look.X, 0, look.Z)
 		if flat.Magnitude < 0.01 then flat = Vector3.new(0, 0, -1) end
-		manualAnchorCFrame = CFrame.lookAt(pos, pos + flat.Unit)
-		SetAnchorBtn.Text = "Anchor set (manual)"
+		manualAnchorCFrame = CFrame.lookAt(pos, pos + flat.Unit); SetAnchorBtn.Text = "Anchor set (manual)"
 	end
 end)
-
 updateMethodUI()
 
--- ===================== SHOOT MURDERER (bag full) =====================
-local ShootConfig = {
-	ShotCooldown = 0.75,
-	MaxShotDistance = 10000,
-	MinLeadTime = 0.02,
-	MaxLeadTime = 0.6,
-	ExtraLead = 0.03,
-	SampleWindow = 0.3,
-	TeleportJump = 100,
-	TeleportSettle = 0.15,
-}
-
-local lastShotT = 0
-local shootingBusy = false
+-- === Shoot Murderer ===
+local ShootConfig = { ShotCooldown = 0.75, MaxShotDistance = 10000, MinLeadTime = 0.02, MaxLeadTime = 0.6, ExtraLead = 0.03, SampleWindow = 0.3, TeleportJump = 100, TeleportSettle = 0.15 }
+local lastShotT, shootingBusy, shootEnabled, shootRunId = 0, false, false, 0
 local shootDataConn: RBXScriptConnection? = nil
-local shootEnabled = false
-local shootRunId = 0
+local aimPart: BasePart? = nil
+local aimSamples: { { t: number, pos: Vector3 } } = {}
+local aimTeleportUntil = 0
+local murdererTrackConn: RBXScriptConnection? = nil
 
 local function getChar() return LocalPlayer.Character end
 local function getHum() local c = getChar(); return c and c:FindFirstChildOfClass("Humanoid") end
@@ -3123,16 +2503,10 @@ local function isDeadEntry(entry) return type(entry) == "table" and (entry.Dead 
 local function upsertRoundEntry(keyOrPlr, data)
 	if type(data) ~= "table" then return end
 	local plr, keyName = nil, nil
-	if typeof(keyOrPlr) == "Instance" and keyOrPlr:IsA("Player") then
-		plr = keyOrPlr; keyName = keyOrPlr.Name
-	elseif type(keyOrPlr) == "number" then
-		for _, p in ipairs(Players:GetPlayers()) do if p.UserId == keyOrPlr then plr = p; keyName = p.Name; break end end
-	elseif type(keyOrPlr) == "string" then
-		keyName = keyOrPlr; plr = Players:FindFirstChild(keyOrPlr)
-	end
-	if not plr and type(data.UserId) == "number" then
-		for _, p in ipairs(Players:GetPlayers()) do if p.UserId == data.UserId then plr = p; break end end
-	end
+	if typeof(keyOrPlr) == "Instance" and keyOrPlr:IsA("Player") then plr = keyOrPlr; keyName = keyOrPlr.Name
+	elseif type(keyOrPlr) == "number" then for _, p in ipairs(Players:GetPlayers()) do if p.UserId == keyOrPlr then plr = p; keyName = p.Name; break end end
+	elseif type(keyOrPlr) == "string" then keyName = keyOrPlr; plr = Players:FindFirstChild(keyOrPlr) end
+	if not plr and type(data.UserId) == "number" then for _, p in ipairs(Players:GetPlayers()) do if p.UserId == data.UserId then plr = p; break end end end
 	if not plr and type(data.PlayerName) == "string" then plr = Players:FindFirstChild(data.PlayerName) end
 	if plr then keyName = plr.Name end
 	if not keyName or keyName == "" then return end
@@ -3145,18 +2519,9 @@ end
 local function parseRoundPayload(payload)
 	if type(payload) ~= "table" then return end
 	if payload.Role ~= nil or payload.role ~= nil or payload.Dead ~= nil or payload.PlayerName ~= nil or payload.UserId ~= nil then
-		local m = table.clone(payload)
-		if m.Role == nil then m.Role = m.role end
-		upsertRoundEntry(m.PlayerName or m.Name or m.UserId, m)
-		return
+		local m = table.clone(payload); if m.Role == nil then m.Role = m.role end; upsertRoundEntry(m.PlayerName or m.Name or m.UserId, m); return
 	end
-	for k, v in pairs(payload) do
-		if type(v) == "table" then
-			local m = table.clone(v)
-			if m.Role == nil then m.Role = m.role end
-			upsertRoundEntry(k, m)
-		end
-	end
+	for k, v in pairs(payload) do if type(v) == "table" then local m = table.clone(v); if m.Role == nil then m.Role = m.role end; upsertRoundEntry(k, m) end end
 end
 
 task.spawn(function()
@@ -3167,15 +2532,9 @@ task.spawn(function()
 	if ev and ev:IsA("RemoteEvent") then
 		shootDataConn = ev.OnClientEvent:Connect(function(...)
 			local args = { ... }
-			if #args == 1 and type(args[1]) == "table" then
-				parseRoundPayload(args[1])
-			elseif #args >= 2 and type(args[2]) == "table" then
-				local m = table.clone(args[2])
-				if m.Role == nil then m.Role = m.role end
-				upsertRoundEntry(args[1], m)
-			else
-				for _, it in ipairs(args) do if type(it) == "table" then parseRoundPayload(it) end end
-			end
+			if #args == 1 and type(args[1]) == "table" then parseRoundPayload(args[1])
+			elseif #args >= 2 and type(args[2]) == "table" then local m = table.clone(args[2]); if m.Role == nil then m.Role = m.role end; upsertRoundEntry(args[1], m)
+			else for _, it in ipairs(args) do if type(it) == "table" then parseRoundPayload(it) end end end
 		end)
 	end
 end)
@@ -3190,9 +2549,7 @@ local function getMurdererChar()
 	for name, e in pairs(playerRoundData) do
 		if isMurdererRole(e.Role) and not isDeadEntry(e) then
 			local plr = e.Player
-			if not plr and type(e.UserId) == "number" then
-				for _, p in ipairs(Players:GetPlayers()) do if p.UserId == e.UserId then plr = p; break end end
-			end
+			if not plr and type(e.UserId) == "number" then for _, p in ipairs(Players:GetPlayers()) do if p.UserId == e.UserId then plr = p; break end end end
 			if not plr then plr = Players:FindFirstChild(e.PlayerName or name) end
 			if plr and plr ~= LocalPlayer and isCharAlive(plr.Character) then return plr.Character end
 		end
@@ -3206,17 +2563,10 @@ local function getMurdererChar()
 	return nil
 end
 
-local Stats = game:GetService("Stats")
-local aimPart: BasePart? = nil
-local aimSamples: { { t: number, pos: Vector3 } } = {}
-local aimTeleportUntil = 0
-local murdererTrackConn: RBXScriptConnection? = nil
-
 local function getAimPart(mc: Model?): BasePart?
 	if not mc then return nil end
 	local p = mc:FindFirstChild("LowerTorso") or mc:FindFirstChild("Torso") or mc:FindFirstChild("HumanoidRootPart")
-	if p and p:IsA("BasePart") then return p end
-	return nil
+	return (p and p:IsA("BasePart")) and p or nil
 end
 
 local function getLatencySeconds(): number
@@ -3229,31 +2579,21 @@ local function updateAimTrack()
 	local part = getAimPart(getMurdererChar())
 	if part ~= aimPart then aimPart = part; table.clear(aimSamples) end
 	if not part then return end
-	local now = os.clock()
-	local pos = part.Position
+	local now, pos = os.clock(), part.Position
 	local last = aimSamples[#aimSamples]
-	if last and (pos - last.pos).Magnitude > ShootConfig.TeleportJump then
-		table.clear(aimSamples)
-		aimTeleportUntil = now + ShootConfig.TeleportSettle
-	end
+	if last and (pos - last.pos).Magnitude > ShootConfig.TeleportJump then table.clear(aimSamples); aimTeleportUntil = now + ShootConfig.TeleportSettle end
 	table.insert(aimSamples, { t = now, pos = pos })
-	while #aimSamples > 2 and (now - aimSamples[1].t) > ShootConfig.SampleWindow do
-		table.remove(aimSamples, 1)
-	end
+	while #aimSamples > 2 and (now - aimSamples[1].t) > ShootConfig.SampleWindow do table.remove(aimSamples, 1) end
 end
 
 local function getAimPosition(part: BasePart): Vector3
-	local pos = part.Position
-	local now = os.clock()
-	if part ~= aimPart or now < aimTeleportUntil then return pos end
-	local n = #aimSamples
-	if n < 2 then return pos end
-	local a, b = aimSamples[1], aimSamples[n]
+	local pos, now = part.Position, os.clock()
+	if part ~= aimPart or now < aimTeleportUntil or #aimSamples < 2 then return pos end
+	local a, b = aimSamples[1], aimSamples[#aimSamples]
 	local span = b.t - a.t
 	if span < 0.05 or (now - b.t) > 0.2 then return pos end
 	local vel = (b.pos - a.pos) / span
-	local lead = math.clamp(getLatencySeconds() + ShootConfig.ExtraLead, ShootConfig.MinLeadTime, ShootConfig.MaxLeadTime)
-	return pos + vel * lead
+	return pos + vel * math.clamp(getLatencySeconds() + ShootConfig.ExtraLead, ShootConfig.MinLeadTime, ShootConfig.MaxLeadTime)
 end
 
 local function murdererIsDead(): boolean
@@ -3265,39 +2605,26 @@ end
 local function ensureGunEquipped()
 	local c, h = getChar(), getHum()
 	if not c or not h or h.Health <= 0 then return nil end
-	local eq = c:FindFirstChild("Gun")
-	if eq and eq:IsA("Tool") then return eq end
-	local bp = LocalPlayer:FindFirstChild("Backpack")
-	local bg = bp and bp:FindFirstChild("Gun")
+	local eq = c:FindFirstChild("Gun"); if eq and eq:IsA("Tool") then return eq end
+	local bp = LocalPlayer:FindFirstChild("Backpack"); local bg = bp and bp:FindFirstChild("Gun")
 	if not bg or not bg:IsA("Tool") then return nil end
 	h:EquipTool(bg)
 	local el = 0
-	while el < 0.45 do
-		eq = c:FindFirstChild("Gun")
-		if eq and eq:IsA("Tool") then return eq end
-		el += RunService.Heartbeat:Wait()
-	end
+	while el < 0.45 do eq = c:FindFirstChild("Gun"); if eq and eq:IsA("Tool") then return eq end; el += RunService.Heartbeat:Wait() end
 	return c:FindFirstChild("Gun")
 end
 
 local function shootMurderer()
 	if shootingBusy then return false end
-	local now = os.clock()
-	if (now - lastShotT) < ShootConfig.ShotCooldown then return false end
+	local now = os.clock(); if (now - lastShotT) < ShootConfig.ShotCooldown then return false end
 	shootingBusy = true
 	local ok, fired = pcall(function()
-		local gun = ensureGunEquipped()
-		if not (gun and gun:IsA("Tool")) then return false end
-		local rem = gun:FindFirstChild("Shoot", true)
-		if not (rem and rem:IsA("RemoteEvent")) then return false end
-		local mc = getMurdererChar()
-		local lt = getAimPart(mc)
-		local root = getRoot()
+		local gun = ensureGunEquipped(); if not (gun and gun:IsA("Tool")) then return false end
+		local rem = gun:FindFirstChild("Shoot", true); if not (rem and rem:IsA("RemoteEvent")) then return false end
+		local mc = getMurdererChar(); local lt = getAimPart(mc); local root = getRoot()
 		if not (lt and lt:IsA("BasePart") and root and isCharAlive(mc)) then return false end
-		local orig = lt.Position
-		if (orig - root.Position).Magnitude > ShootConfig.MaxShotDistance then return false end
-		local tgt = getAimPosition(lt)
-		lastShotT = os.clock()
+		local orig = lt.Position; if (orig - root.Position).Magnitude > ShootConfig.MaxShotDistance then return false end
+		local tgt = getAimPosition(lt); lastShotT = os.clock()
 		local lookTarget = (tgt - orig).Magnitude > 0.001 and tgt or (orig + Vector3.new(0, 0, -1))
 		rem:FireServer(CFrame.lookAt(orig, lookTarget), CFrame.new(tgt))
 		return true
@@ -3308,126 +2635,55 @@ end
 
 local function setShootEnabled(on: boolean)
 	if isClosed then return end
-	shootEnabled = on
-	shootRunId += 1
-	local myRun = shootRunId
+	shootEnabled = on; shootRunId += 1; local myRun = shootRunId
 	setSwitchVisual(ShootSwitch, ShootKnob, on)
-	if not on then
-		if murdererTrackConn then murdererTrackConn:Disconnect(); murdererTrackConn = nil end
-		table.clear(aimSamples)
-		return
-	end
+	if not on then if murdererTrackConn then murdererTrackConn:Disconnect(); murdererTrackConn = nil end; table.clear(aimSamples); return end
 	if not murdererTrackConn then murdererTrackConn = RunService.Heartbeat:Connect(updateAimTrack) end
 	task.spawn(function()
 		while shootEnabled and myRun == shootRunId and not isClosed do
-			if isBagStrictlyFull() and isCharAlive(getChar()) and not murdererIsDead() and os.clock() >= aimTeleportUntil then
-				shootMurderer()
-			end
+			if isBagStrictlyFull() and isCharAlive(getChar()) and not murdererIsDead() and os.clock() >= aimTeleportUntil then shootMurderer() end
 			task.wait(0.1)
 		end
 	end)
 end
 
-ShootSwitch.Activated:Connect(function()
-	playUiSound(ClickSound)
-	setShootEnabled(not shootEnabled)
-end)
+ShootSwitch.Activated:Connect(function() playUiSound(ClickSound); setShootEnabled(not shootEnabled) end)
 
--- ===================== KILL ALL (strictly full bag + anti-ragdoll) =====================
+-- === Kill All ===
 local KillAll = {
-	Enabled = false,
-	Running = false,
-	RunId = 0,
-	AnchorCFrame = nil :: CFrame?,
-	LastEquipTick = 0,
-	LastAttackTick = 0,
-	Connection = nil :: RBXScriptConnection?,
-	StateConn = nil :: RBXScriptConnection?,
-	SavedStates = ({} :: { [Enum.HumanoidStateType]: boolean }),
-	Cooldown = 0.25,
+	Enabled = false, Running = false, RunId = 0, AnchorCFrame = nil :: CFrame?,
+	LastEquipTick = 0, LastAttackTick = 0, Connection = nil :: RBXScriptConnection?, StateConn = nil :: RBXScriptConnection?,
+	SavedStates = ({} :: { [Enum.HumanoidStateType]: boolean }), Cooldown = 0.25,
 }
-
-local RAGDOLL_STATES = {
-	Enum.HumanoidStateType.FallingDown,
-	Enum.HumanoidStateType.Ragdoll,
-	Enum.HumanoidStateType.Physics,
-	Enum.HumanoidStateType.GettingUp,
-}
+local RAGDOLL_STATES = { Enum.HumanoidStateType.FallingDown, Enum.HumanoidStateType.Ragdoll, Enum.HumanoidStateType.Physics, Enum.HumanoidStateType.GettingUp }
 
 local function lockRagdollStates(hum: Humanoid)
 	table.clear(KillAll.SavedStates)
-	for _, st in ipairs(RAGDOLL_STATES) do
-		pcall(function()
-			KillAll.SavedStates[st] = hum:GetStateEnabled(st)
-			hum:SetStateEnabled(st, false)
-		end)
-	end
-	pcall(function()
-		hum.PlatformStand = false
-		hum.Sit = false
-		hum.AutoRotate = false
-		local cur = hum:GetState()
-		if cur == Enum.HumanoidStateType.Physics
-			or cur == Enum.HumanoidStateType.Ragdoll
-			or cur == Enum.HumanoidStateType.FallingDown then
-			hum:ChangeState(Enum.HumanoidStateType.Running)
-		end
-	end)
-	if KillAll.StateConn then
-		KillAll.StateConn:Disconnect()
-		KillAll.StateConn = nil
-	end
+	for _, st in ipairs(RAGDOLL_STATES) do pcall(function() KillAll.SavedStates[st] = hum:GetStateEnabled(st); hum:SetStateEnabled(st, false) end) end
+	pcall(function() hum.PlatformStand = false; hum.Sit = false; hum.AutoRotate = false end)
+	if KillAll.StateConn then KillAll.StateConn:Disconnect(); KillAll.StateConn = nil end
 	KillAll.StateConn = hum.StateChanged:Connect(function(_, newState)
 		if not KillAll.Running or not KillAll.Enabled then return end
-		if newState == Enum.HumanoidStateType.Physics
-			or newState == Enum.HumanoidStateType.Ragdoll
-			or newState == Enum.HumanoidStateType.FallingDown then
-			pcall(function()
-				hum.PlatformStand = false
-				hum:ChangeState(Enum.HumanoidStateType.Running)
-			end)
+		if newState == Enum.HumanoidStateType.Physics or newState == Enum.HumanoidStateType.Ragdoll or newState == Enum.HumanoidStateType.FallingDown then
+			pcall(function() hum.PlatformStand = false; hum:ChangeState(Enum.HumanoidStateType.Running) end)
 		end
 	end)
 end
 
 local function unlockRagdollStates(hum: Humanoid?)
-	if KillAll.StateConn then
-		KillAll.StateConn:Disconnect()
-		KillAll.StateConn = nil
-	end
+	if KillAll.StateConn then KillAll.StateConn:Disconnect(); KillAll.StateConn = nil end
 	if hum and hum.Parent then
-		for st, enabled in pairs(KillAll.SavedStates) do
-			pcall(function()
-				hum:SetStateEnabled(st, enabled)
-			end)
-		end
-		pcall(function()
-			hum.PlatformStand = false
-			hum.AutoRotate = true
-		end)
+		for st, enabled in pairs(KillAll.SavedStates) do pcall(function() hum:SetStateEnabled(st, enabled) end) end
+		pcall(function() hum.PlatformStand = false; hum.AutoRotate = true end)
 	end
 	table.clear(KillAll.SavedStates)
 end
 
 local function findKillAllKnife(): (Tool?, boolean)
 	local char = LocalPlayer.Character
-	if char then
-		for _, item in ipairs(char:GetChildren()) do
-			if item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true) and item:GetAttribute("Disabled") ~= true then
-				return item, true
-			end
-		end
-	end
-
+	if char then for _, item in ipairs(char:GetChildren()) do if item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true) and item:GetAttribute("Disabled") ~= true then return item, true end end end
 	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-	if backpack then
-		for _, item in ipairs(backpack:GetChildren()) do
-			if item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true) and item:GetAttribute("Disabled") ~= true then
-				return item, false
-			end
-		end
-	end
-
+	if backpack then for _, item in ipairs(backpack:GetChildren()) do if item:IsA("Tool") and (item.Name == "Knife" or item:GetAttribute("IsKnife") == true) and item:GetAttribute("Disabled") ~= true then return item, false end end end
 	return nil, false
 end
 
@@ -3438,21 +2694,10 @@ local function getKillAllTargets()
 			local roleEntry = roundRolesCache[p.Name]
 			local isDead = roleEntry and roleEntry.Dead == true
 			local invalidRole = next(roundRolesCache) ~= nil and (not roleEntry or not roleEntry.Role or roleEntry.Role == "")
-
 			if not isDead and not invalidRole then
 				local hum = p.Character:FindFirstChildOfClass("Humanoid")
-				local root = p.Character:FindFirstChild("HumanoidRootPart")
-					or p.Character:FindFirstChild("UpperTorso")
-					or p.Character:FindFirstChild("Torso")
-					or p.Character:FindFirstChild("Head")
-
-				if hum and hum.Health > 0 and root and root:IsA("BasePart") then
-					table.insert(targets, {
-						Player = p,
-						Humanoid = hum,
-						Root = root,
-					})
-				end
+				local root = p.Character:FindFirstChild("HumanoidRootPart") or p.Character:FindFirstChild("UpperTorso") or p.Character:FindFirstChild("Torso") or p.Character:FindFirstChild("Head")
+				if hum and hum.Health > 0 and root and root:IsA("BasePart") then table.insert(targets, { Player = p, Humanoid = hum, Root = root }) end
 			end
 		end
 	end
@@ -3460,273 +2705,117 @@ local function getKillAllTargets()
 end
 
 local function triggerKillAllHit(knife: Tool, targetPart: BasePart)
-	pcall(function()
-		knife:Activate()
-	end)
-
+	pcall(function() knife:Activate() end)
 	local events = knife:FindFirstChild("Events")
 	local stabEvent = (events and events:FindFirstChild("KnifeStabbed")) or knife:FindFirstChild("KnifeStabbed", true)
-	if stabEvent and stabEvent:IsA("RemoteEvent") then
-		pcall(function()
-			stabEvent:FireServer()
-		end)
-	end
-
+	if stabEvent and stabEvent:IsA("RemoteEvent") then pcall(function() stabEvent:FireServer() end) end
 	local handleEvent = (events and events:FindFirstChild("HandleTouched")) or knife:FindFirstChild("HandleTouched", true)
-	if handleEvent and handleEvent:IsA("RemoteEvent") then
-		pcall(function()
-			handleEvent:FireServer(targetPart)
-		end)
-	end
-
+	if handleEvent and handleEvent:IsA("RemoteEvent") then pcall(function() handleEvent:FireServer(targetPart) end) end
 	local handle = knife:FindFirstChild("Handle")
 	if handle and handle:IsA("BasePart") and typeof(firetouchinterest) == "function" then
-		pcall(function()
-			firetouchinterest(handle, targetPart, 0)
-			firetouchinterest(handle, targetPart, 1)
-		end)
+		pcall(function() firetouchinterest(handle, targetPart, 0); firetouchinterest(handle, targetPart, 1) end)
 	end
 end
 
 function KillAll:StopLoop()
 	self.Running = false
-	if self.Connection then
-		self.Connection:Disconnect()
-		self.Connection = nil
-	end
-
+	if self.Connection then self.Connection:Disconnect(); self.Connection = nil end
 	local char = LocalPlayer.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-
 	unlockRagdollStates(hum)
-
 	if self.AnchorCFrame and hrp and hrp.Parent then
-		pcall(function()
-			hrp.CFrame = self.AnchorCFrame
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-		end)
+		pcall(function() hrp.CFrame = self.AnchorCFrame; hrp.AssemblyLinearVelocity = Vector3.zero; hrp.AssemblyAngularVelocity = Vector3.zero end)
 	end
-
 	self.AnchorCFrame = nil
 end
 
 function KillAll:StartLoop()
-	if self.Running or isClosed then return end
-	if not isBagStrictlyFull() then return end
-
+	if self.Running or isClosed or not isBagStrictlyFull() then return end
 	local char = LocalPlayer.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not hrp or not hum or hum.Health <= 0 then return end
-
-	local knife = findKillAllKnife()
-	if not knife then return end
-
-	self.Running = true
-	self.AnchorCFrame = hrp.CFrame
-	lockRagdollStates(hum)
+	if not char or not hrp or not hum or hum.Health <= 0 or not findKillAllKnife() then return end
+	self.Running = true; self.AnchorCFrame = hrp.CFrame; lockRagdollStates(hum)
 	local attackCooldown = self.Cooldown
-
 	self.Connection = RunService.Heartbeat:Connect(function()
-		if not self.Running or not self.Enabled or isClosed or not isBagStrictlyFull() then
-			self:StopLoop()
-			return
-		end
-
-		char = LocalPlayer.Character
-		hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
-		hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not char or not hrp or not hum or hum.Health <= 0 then
-			self:StopLoop()
-			return
-		end
-
-		local currentKnife, equipped = findKillAllKnife()
-		if not currentKnife then
-			self:StopLoop()
-			return
-		end
-
-		local targets = getKillAllTargets()
-		if #targets == 0 then
-			self:StopLoop()
-			return
-		end
-
-		pcall(function()
-			hum.AutoRotate = false
-			hum.PlatformStand = false
-			hum.Sit = false
-			local st = hum:GetState()
-			if st == Enum.HumanoidStateType.Physics
-				or st == Enum.HumanoidStateType.Ragdoll
-				or st == Enum.HumanoidStateType.FallingDown then
-				hum:ChangeState(Enum.HumanoidStateType.Running)
-			end
-		end)
-
-		if not equipped and (tick() - self.LastEquipTick) >= 0.08 then
-			self.LastEquipTick = tick()
-			pcall(function()
-				hum:EquipTool(currentKnife)
-			end)
-			return
-		end
-
-		if (tick() - self.LastAttackTick) < attackCooldown then
-			return
-		end
-
-		local anchor = self.AnchorCFrame or hrp.CFrame
-		local strikePoint = anchor.Position + (anchor.LookVector * 1.8)
-		pcall(function()
-			hrp.CFrame = CFrame.lookAt(anchor.Position, strikePoint)
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-		end)
-
+		if not self.Running or not self.Enabled or isClosed or not isBagStrictlyFull() then self:StopLoop(); return end
+		char = LocalPlayer.Character; hrp = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?; hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not hrp or not hum or hum.Health <= 0 then self:StopLoop(); return end
+		local currentKnife, equipped = findKillAllKnife(); if not currentKnife then self:StopLoop(); return end
+		local targets = getKillAllTargets(); if #targets == 0 then self:StopLoop(); return end
+		if not equipped and (tick() - self.LastEquipTick) >= 0.08 then self.LastEquipTick = tick(); pcall(function() hum:EquipTool(currentKnife) end); return end
+		if (tick() - self.LastAttackTick) < attackCooldown then return end
+		local anchor = self.AnchorCFrame or hrp.CFrame; local strikePoint = anchor.Position + (anchor.LookVector * 1.8)
+		pcall(function() hrp.CFrame = CFrame.lookAt(anchor.Position, strikePoint); hrp.AssemblyLinearVelocity = Vector3.zero; hrp.AssemblyAngularVelocity = Vector3.zero end)
 		for _, target in ipairs(targets) do
 			if target.Humanoid.Health > 0 and target.Root.Parent then
-				pcall(function()
-					if not target.Root.Anchored then
-						target.Root.CFrame = CFrame.new(strikePoint)
-						target.Root.AssemblyLinearVelocity = Vector3.zero
-						target.Root.AssemblyAngularVelocity = Vector3.zero
-					end
-				end)
+				pcall(function() if not target.Root.Anchored then target.Root.CFrame = CFrame.new(strikePoint); target.Root.AssemblyLinearVelocity = Vector3.zero; target.Root.AssemblyAngularVelocity = Vector3.zero end end)
 				triggerKillAllHit(currentKnife, target.Root)
 			end
 		end
-
 		self.LastAttackTick = tick()
 	end)
 end
 
 function KillAll:SetEnabled(on: boolean)
 	if isClosed then return end
-	self.Enabled = on
-	self.RunId += 1
-	local myRun = self.RunId
-	setSwitchVisual(KillAllSwitch, KillAllKnob, on)
-
-	if not on then
-		self:StopLoop()
-		return
-	end
-
+	self.Enabled = on; self.RunId += 1; local myRun = self.RunId; setSwitchVisual(KillAllSwitch, KillAllKnob, on)
+	if not on then self:StopLoop(); return end
 	task.spawn(function()
 		while self.Enabled and myRun == self.RunId and not isClosed do
-			if isBagStrictlyFull() and isCharAlive(LocalPlayer.Character) then
-				if not self.Running then
-					self:StartLoop()
-				end
-			elseif self.Running then
-				self:StopLoop()
-			end
-			task.wait(0.15)
+			if isBagStrictlyFull() and isCharAlive(LocalPlayer.Character) then if not self.Running then self:StartLoop() end
+			elseif self.Running then self:StopLoop() end
+			task.wait(0.2)
 		end
-		if myRun == self.RunId then
-			self:StopLoop()
-		end
+		if myRun == self.RunId then self:StopLoop() end
 	end)
 end
 
-KillAllSwitch.Activated:Connect(function()
-	playUiSound(ClickSound)
-	KillAll:SetEnabled(not KillAll.Enabled)
-end)
+KillAllSwitch.Activated:Connect(function() playUiSound(ClickSound); KillAll:SetEnabled(not KillAll.Enabled) end)
+AutoFarmSwitch.Activated:Connect(function() playUiSound(ClickSound); if autoFarmEnabled then stopAutoFarm("Status: Stopped") else startAutoFarm() end end)
 
-AutoFarmSwitch.Activated:Connect(function()
-	playUiSound(ClickSound)
-	if autoFarmEnabled then stopAutoFarm("Status: Stopped") else startAutoFarm() end
-end)
-
--- === Auto Pick Gun (Farm) ===
+-- === Auto Pick Gun ===
 do
-	local PICK_GUN_NAME = "GunDrop"
-	local PICK_GUN_INTERVAL = 0.2
-
-	local pickGunEnabled = false
-	local pickGunRunId = 0
-	local pickGunWeld: WeldConstraint? = nil
-	local pickGunTarget: BasePart? = nil
-	local pickGunOrig: { CanCollide: boolean, Massless: boolean }? = nil
-
+	local PICK_GUN_NAME, PICK_GUN_INTERVAL = "GunDrop", 0.2
+	local pickGunEnabled, pickGunRunId = false, 0
+	local pickGunWeld: WeldConstraint? = nil; local pickGunTarget: BasePart? = nil; local pickGunOrig = nil
 	local _, PickGunSwitch, PickGunKnob = makeSwitchRow(FarmPanel, "AutoPickGun", "Auto Pick Gun", 9, false)
-
-	local function findGunDrop(): BasePart?
-		local candidate = workspace:FindFirstChild(PICK_GUN_NAME, true)
-		if candidate and candidate:IsA("BasePart") then return candidate :: BasePart end
-		return nil
-	end
-
 	local function clearPickGun()
 		if pickGunWeld then pickGunWeld:Destroy(); pickGunWeld = nil end
-		if pickGunTarget and pickGunOrig then
-			pickGunTarget.CanCollide = pickGunOrig.CanCollide
-			pickGunTarget.Massless = pickGunOrig.Massless
-		end
-		pickGunTarget = nil
-		pickGunOrig = nil
+		if pickGunTarget and pickGunOrig then pickGunTarget.CanCollide = pickGunOrig.CanCollide; pickGunTarget.Massless = pickGunOrig.Massless end
+		pickGunTarget, pickGunOrig = nil, nil
 	end
-
-	local function attachGun(gun: BasePart, root: BasePart)
-		pickGunOrig = { CanCollide = gun.CanCollide, Massless = gun.Massless }
-		pickGunTarget = gun
-		gun.CanCollide = false
-		gun.Massless = true
-		gun.CFrame = root.CFrame
-		local weld = Instance.new("WeldConstraint")
-		weld.Part0 = root
-		weld.Part1 = gun
-		weld.Parent = gun
-		pickGunWeld = weld
-	end
-
-	local function runPickGun(myRun: number)
-		task.spawn(function()
-			while pickGunEnabled and myRun == pickGunRunId and not isClosed do
-				local char = player.Character
-				local root = char and char:FindFirstChild("HumanoidRootPart")
-				local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-				if root and root:IsA("BasePart") and humanoid and humanoid.Health > 0 then
-					if pickGunWeld and pickGunWeld.Part0 ~= root then clearPickGun() end
-					if pickGunTarget and not pickGunTarget:IsDescendantOf(workspace) then clearPickGun() end
-					if not pickGunTarget then
-						local gun = findGunDrop()
-						if gun then attachGun(gun, root :: BasePart) end
-					end
-				elseif pickGunTarget then
-					clearPickGun()
-				end
-				task.wait(PICK_GUN_INTERVAL)
-			end
-			if myRun == pickGunRunId then clearPickGun() end
-		end)
-	end
-
 	PickGunSwitch.Activated:Connect(function()
-		playUiSound(ClickSound)
-		pickGunEnabled = not pickGunEnabled
-		setSwitchVisual(PickGunSwitch, PickGunKnob, pickGunEnabled)
-		pickGunRunId += 1
+		playUiSound(ClickSound); pickGunEnabled = not pickGunEnabled; setSwitchVisual(PickGunSwitch, PickGunKnob, pickGunEnabled); pickGunRunId += 1
+		local myRun = pickGunRunId
 		if pickGunEnabled then
-			runPickGun(pickGunRunId)
-		else
-			clearPickGun()
-		end
+			task.spawn(function()
+				while pickGunEnabled and myRun == pickGunRunId and not isClosed do
+					local char = player.Character; local root = char and char:FindFirstChild("HumanoidRootPart"); local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+					if root and root:IsA("BasePart") and humanoid and humanoid.Health > 0 then
+						if pickGunWeld and pickGunWeld.Part0 ~= root then clearPickGun() end
+						if pickGunTarget and not pickGunTarget:IsDescendantOf(workspace) then clearPickGun() end
+						if not pickGunTarget then
+							local gun = workspace:FindFirstChild(PICK_GUN_NAME, true)
+							if gun and gun:IsA("BasePart") then
+								pickGunOrig = { CanCollide = gun.CanCollide, Massless = gun.Massless }; pickGunTarget = gun
+								gun.CanCollide = false; gun.Massless = true; gun.CFrame = root.CFrame
+								local weld = Instance.new("WeldConstraint"); weld.Part0 = root; weld.Part1 = gun; weld.Parent = gun; pickGunWeld = weld
+							end
+						end
+					elseif pickGunTarget then clearPickGun() end
+					task.wait(PICK_GUN_INTERVAL)
+				end
+				if myRun == pickGunRunId then clearPickGun() end
+			end)
+		else clearPickGun() end
 	end)
 end
 
-AvoidMurdererSwitch.Activated:Connect(function()
-	playUiSound(ClickSound)
-	avoidMurdererEnabled = not avoidMurdererEnabled
-	setSwitchVisual(AvoidMurdererSwitch, AvoidMurdererKnob, avoidMurdererEnabled)
-end)
+AvoidMurdererSwitch.Activated:Connect(function() playUiSound(ClickSound); avoidMurdererEnabled = not avoidMurdererEnabled; setSwitchVisual(AvoidMurdererSwitch, AvoidMurdererKnob, avoidMurdererEnabled) end)
 
--- === Сворачивание в плашку и возврат по клику ===
+-- === Сворачивание, анимации, перетаскивание (только за TitleLabel и MiniPill) ===
 local dragging = false
 local dragTarget: GuiObject? = nil
 local dragInput: InputObject? = nil
@@ -3734,109 +2823,104 @@ local dragStart = Vector3.zero
 local startPos = UDim2.new()
 local pillDragged = false
 
--- === Плавные анимации открытия и закрытия окна ===
 local WindowScale = Window:FindFirstChildOfClass("UIScale") :: UIScale
-local WINDOW_OPEN_INFO = TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-local WINDOW_CLOSE_INFO = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+local WINDOW_OPEN_INFO = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+local WINDOW_CLOSE_INFO = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
 local windowAnimId = 0
 
 local function openWindowAnimated()
 	windowAnimId += 1
 	Window.Visible = true
 	if WindowScale then
-		WindowScale.Scale = 0.85
+		WindowScale.Scale = 0.92
 		TweenService:Create(WindowScale, WINDOW_OPEN_INFO, { Scale = 1 }):Play()
 	end
 end
 
 local function closeWindowAnimated(onDone: (() -> ())?)
-	windowAnimId += 1
-	local myId = windowAnimId
-	if not WindowScale then
-		Window.Visible = false
-		if onDone then onDone() end
-		return
-	end
-	local tw = TweenService:Create(WindowScale, WINDOW_CLOSE_INFO, { Scale = 0.85 })
+	windowAnimId += 1; local myId = windowAnimId
+	if not WindowScale then Window.Visible = false; if onDone then onDone() end; return end
+	local tw = TweenService:Create(WindowScale, WINDOW_CLOSE_INFO, { Scale = 0.92 })
 	tw.Completed:Connect(function(state)
-		if state == Enum.PlaybackState.Completed and myId == windowAnimId then
-			Window.Visible = false
-			if onDone then onDone() end
-		end
+		if state == Enum.PlaybackState.Completed and myId == windowAnimId then Window.Visible = false; if onDone then onDone() end end
 	end)
 	tw:Play()
 end
 
 MinimizeBtn.Activated:Connect(function()
 	if isClosed then return end
-	dragging = false
-	dragTarget = nil
-	dragInput = nil
-	playUiSound(ClickSound)
+	dragging = false; dragTarget = nil; dragInput = nil; playUiSound(ClickSound)
 	MiniPill.Position = UDim2.fromScale(0.5, 0.15)
-	closeWindowAnimated(function()
-		if not isClosed then MiniPill.Visible = true end
-	end)
+	closeWindowAnimated(function() if not isClosed then MiniPill.Visible = true end end)
 end)
 
 MiniPill.Activated:Connect(function()
-	if isClosed or pillDragged then
-		pillDragged = false
-		return
-	end
-	MiniPill.Visible = false
-	openWindowAnimated()
-	playUiSound(ClickSound)
+	if isClosed or pillDragged then pillDragged = false; return end
+	MiniPill.Visible = false; openWindowAnimated(); playUiSound(ClickSound)
 end)
 
--- === Ползунок Farm Speed ===
 local slidingSpeed = false
 
 local function updateSpeedFromInput(inputPosX: number)
 	FarmPanel.ScrollingEnabled = false
-	local absPos = SliderTrack.AbsolutePosition.X
-	local absSize = math.max(1, SliderTrack.AbsoluteSize.X)
+	local absPos = SliderTrack.AbsolutePosition.X; local absSize = math.max(1, SliderTrack.AbsoluteSize.X)
 	local alpha = math.clamp((inputPosX - absPos) / absSize, 0, 1)
-	local raw = CONFIG.FarmSpeedMin + alpha * (CONFIG.FarmSpeedMax - CONFIG.FarmSpeedMin)
-	farmSpeed = math.clamp(math.floor(raw + 0.5), CONFIG.FarmSpeedMin, CONFIG.FarmSpeedMax)
+	farmSpeed = math.clamp(math.floor(CONFIG.FarmSpeedMin + alpha * (CONFIG.FarmSpeedMax - CONFIG.FarmSpeedMin) + 0.5), CONFIG.FarmSpeedMin, CONFIG.FarmSpeedMax)
 	SliderFill.Size = UDim2.new((farmSpeed - CONFIG.FarmSpeedMin) / (CONFIG.FarmSpeedMax - CONFIG.FarmSpeedMin), 0, 1, 0)
 	SpeedHeader.Text = ("Farm Speed: %d studs/s"):format(farmSpeed)
 end
 
 SliderTrack.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		slidingSpeed = true
-		updateSpeedFromInput(input.Position.X)
+		slidingSpeed = true; updateSpeedFromInput(input.Position.X)
 	end
 end)
 
--- === Прореженный скан мардера, кэша, ESP и авто-состояния ===
-local lastPruneTime = 0
-local lastMurdererScan = 0
-local lastLiveStateCheck = 0
-local lastEspRefresh = 0
+local function attachDrag(guiObj: GuiObject, target: GuiObject)
+	guiObj.Active = true
+	guiObj.InputBegan:Connect(function(input)
+		if dragging or isClosed then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		dragging = true; dragTarget = target; dragInput = input; dragStart = input.Position; startPos = target.Position
+		if target == MiniPill then pillDragged = false end
+	end)
+end
+
+attachDrag(TitleLabel, Window)
+attachDrag(MiniPill, MiniPill)
+
+local ChangedConn = UserInputService.InputChanged:Connect(function(input)
+	if isClosed then return end
+	if slidingSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then updateSpeedFromInput(input.Position.X); return end
+	if slidingTeleportSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then updateTeleportSpeedFromInput(input.Position.X); return end
+	if dragging and dragTarget and input == dragInput and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
+		local delta = input.Position - dragStart
+		if dragTarget == MiniPill and delta.Magnitude > 8 then pillDragged = true end
+		dragTarget.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+	end
+end)
+
+local EndedConn = UserInputService.InputEnded:Connect(function(input)
+	FarmPanel.ScrollingEnabled = true
+	if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if input == dragInput then dragging = false; dragTarget = nil; dragInput = nil end
+		slidingSpeed = false; slidingTeleportSpeed = false
+	end
+end)
+
+-- === Фоновый цикл (разгруженный) ===
+local lastPruneTime, lastMurdererScan, lastLiveStateCheck, lastEspRefresh, lastTracerRefresh = 0, 0, 0, 0, 0
 local LiveSyncConn = RunService.Heartbeat:Connect(function()
 	if isClosed then return end
 	local now = os.clock()
 	if now - lastMurdererScan >= CONFIG.MurdererScanInterval then lastMurdererScan = now; refreshMurdererPositions() end
 	if now - lastLiveStateCheck >= CONFIG.LiveStateCheckInterval then lastLiveStateCheck = now; syncLiveStateNow(false) end
-	if espSnowTokenEnabled and (now - lastEspRefresh >= 0.25) then
-		lastEspRefresh = now
-		refreshSnowTokenEsp()
-	end
-	if (RoleEsp.Murderer or RoleEsp.Sheriff or RoleEsp.Hero or RoleEsp.Innocent) and (now - RoleEsp.lastRefresh >= 0.15) then
-		RoleEsp.lastRefresh = now
-		RoleEsp.refresh()
-	end
-	if espTracerEnabled then
-		refreshTracerEsp()
-	end
-	if now - lastPruneTime >= 0.5 then
-		lastPruneTime = now
-		pruneExpiredRoles(now)
-		for inst, exp in pairs(collectedCoins) do
-			if typeof(inst) ~= "Instance" or not inst.Parent or now >= exp then collectedCoins[inst] = nil end
-		end
+	if espSnowTokenEnabled and (now - lastEspRefresh >= 0.5) then lastEspRefresh = now; refreshSnowTokenEsp() end
+	if (RoleEsp.Murderer or RoleEsp.Sheriff or RoleEsp.Hero or RoleEsp.Innocent) and (now - RoleEsp.lastRefresh >= 0.25) then RoleEsp.lastRefresh = now; RoleEsp.refresh() end
+	if espTracerEnabled and (now - lastTracerRefresh >= 0.08) then lastTracerRefresh = now; refreshTracerEsp() end
+	if now - lastPruneTime >= 1.0 then
+		lastPruneTime = now; pruneExpiredRoles(now)
+		for inst, exp in pairs(collectedCoins) do if typeof(inst) ~= "Instance" or not inst.Parent or now >= exp then collectedCoins[inst] = nil end end
 	end
 	if cachedCoinContainer and not isValidCoinContainer(cachedCoinContainer) then
 		cachedCoinContainer = nil; activeCoinContainerRef = nil; roundActive = false
@@ -3846,8 +2930,7 @@ end)
 
 local WorkspaceAddedConn = workspace.DescendantAdded:Connect(function(desc)
 	if not isClosed and desc.Name == "CoinContainer" then
-		bindCoinContainer(desc)
-		syncLiveStateNow(false)
+		bindCoinContainer(desc); syncLiveStateNow(false)
 		if espSnowTokenEnabled then refreshSnowTokenEsp() end
 	end
 end)
@@ -3855,255 +2938,116 @@ end)
 local InvConn: RBXScriptConnection? = nil
 local invEventInst = InventoryRemotes and InventoryRemotes:FindFirstChild("InventoryDataChanged")
 if invEventInst then
-	if invEventInst:IsA("BindableEvent") then
-		InvConn = invEventInst.Event:Connect(function(_, changedItem) if changedItem == CurrencyName or changedItem == nil then UpdateCurrencyLabels() end end)
-	elseif invEventInst:IsA("RemoteEvent") then
-		InvConn = invEventInst.OnClientEvent:Connect(function(_, changedItem) if changedItem == CurrencyName or changedItem == nil then UpdateCurrencyLabels() end end)
-	end
+	if invEventInst:IsA("BindableEvent") then InvConn = invEventInst.Event:Connect(function(_, changedItem) if changedItem == CurrencyName or changedItem == nil then UpdateCurrencyLabels() end end)
+	elseif invEventInst:IsA("RemoteEvent") then InvConn = invEventInst.OnClientEvent:Connect(function(_, changedItem) if changedItem == CurrencyName or changedItem == nil then UpdateCurrencyLabels() end end) end
 end
 
 local CoinCollectedConn = CoinCollectedRemote and CoinCollectedRemote:IsA("RemoteEvent")
 	and CoinCollectedRemote.OnClientEvent:Connect(function(bagId, currentCoins, maxCoins, _)
-		local prevCoins = currentBagCoins
-		local newCoins = tonumber(currentCoins) or prevCoins
-		local delta = newCoins - prevCoins
+		local prevCoins = currentBagCoins; local newCoins = tonumber(currentCoins) or prevCoins; local delta = newCoins - prevCoins
 		SetBagCount(newCoins, maxCoins)
 		if delta > 0 then showCoinToast(delta) end
-		if bagId and type(currentCoins) == "number" and type(maxCoins) == "number" and maxCoins > 0 and currentCoins >= maxCoins then
-			BagCaption.Text = "FULL!"
-		end
+		if bagId and type(currentCoins) == "number" and type(maxCoins) == "number" and maxCoins > 0 and currentCoins >= maxCoins then BagCaption.Text = "FULL!" end
 	end) or nil
 
 local CoinsStartedConn = CoinsStartedRemote and CoinsStartedRemote:IsA("RemoteEvent")
 	and CoinsStartedRemote.OnClientEvent:Connect(function(bagsData)
-		resetRoundState(nil, true)
-		hasReceivedRoleData = true
-		roundActive = true
+		resetRoundState(nil, true); hasReceivedRoleData = true; roundActive = true
 		if type(bagsData) == "table" then
-			for _, info in pairs(bagsData) do
-				if type(info) == "table" and type(info.Max) == "number" and info.Max > 0 then bagMax = info.Max; break end
-			end
+			for _, info in pairs(bagsData) do if type(info) == "table" and type(info.Max) == "number" and info.Max > 0 then bagMax = info.Max; break end end
 		end
-		SetBagCount(0, bagMax)
-		syncLiveStateNow(false)
+		SetBagCount(0, bagMax); syncLiveStateNow(false)
 	end) or nil
 
 local RespawnConn = player.CharacterAdded:Connect(function(newChar)
-	cleanupFlightState(newChar)
-	teleportReturnCFrame = nil
+	cleanupFlightState(newChar); teleportReturnCFrame = nil
 	if autoFarmEnabled then invalidateFarmSession("Status: Respawned — checking round") end
 	syncLiveStateNow(false)
 end)
 
--- === Перетаскивание GUI и плашки (Android/Delta touch, учёт dragInput) ===
-local function isInteractiveDragBlock(inst: Instance?): boolean
-	if not inst then return false end
-	if inst == SliderTrack or inst:IsDescendantOf(SliderTrack) then return true end
-	if inst == TeleportSliderTrack or inst:IsDescendantOf(TeleportSliderTrack) then return true end
-	if inst == ShootSwitch or inst:IsDescendantOf(ShootSwitch) then return true end
-	if inst == KillAllSwitch or inst:IsDescendantOf(KillAllSwitch) then return true end
-	if inst == AutoFarmSwitch or inst:IsDescendantOf(AutoFarmSwitch) then return true end
-	if inst == AvoidMurdererSwitch or inst:IsDescendantOf(AvoidMurdererSwitch) then return true end
-	if inst == EspSnowTokenSwitch or inst:IsDescendantOf(EspSnowTokenSwitch) then return true end
-	if inst == CoinTracerSwitch or inst:IsDescendantOf(CoinTracerSwitch) then return true end
-	if inst == FarmTabBtn or inst == EspTabBtn or inst == ProtectionTabBtn or inst == FlingTabBtn then return true end
-	if inst == AntiFlingSwitch or inst:IsDescendantOf(AntiFlingSwitch) then return true end
-	if inst == MethodHeader or inst:IsDescendantOf(MethodBody) then return true end
-	if inst == CloseBtn or inst == MinimizeBtn then return true end
-	if inst:IsA("ScrollingFrame") then return true end
-	return false
-end
-
-local function beginDragOn(guiObj: GuiObject, target: GuiObject, input: InputObject)
-	if dragging or isClosed then return end
-	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
-		return
-	end
-	if target == Window and isInteractiveDragBlock(guiObj) then return end
-
-	dragging = true
-	dragTarget = target
-	dragInput = input
-	dragStart = input.Position
-	startPos = target.Position
-	if target == MiniPill then pillDragged = false end
-end
-
-local function attachDrag(guiObj: GuiObject, target: GuiObject)
-	guiObj.Active = true
-	guiObj.InputBegan:Connect(function(input)
-		beginDragOn(guiObj, target, input)
-	end)
-end
-
-attachDrag(Window, Window)
-attachDrag(TitleLabel, Window)
-for _, desc in ipairs(Window:GetDescendants()) do
-	if desc:IsA("GuiObject") and desc ~= MiniPill and not desc:IsDescendantOf(MiniPill) and not isInteractiveDragBlock(desc) then
-		attachDrag(desc, Window)
-	end
-end
-attachDrag(MiniPill, MiniPill)
-
-local ChangedConn = UserInputService.InputChanged:Connect(function(input)
-	if isClosed then return end
-	if slidingSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		updateSpeedFromInput(input.Position.X)
-		return
-	end
-	if slidingTeleportSpeed and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		updateTeleportSpeedFromInput(input.Position.X)
-		return
-	end
-	if dragging and dragTarget and input == dragInput then
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			local delta = input.Position - dragStart
-			if dragTarget == MiniPill and delta.Magnitude > 8 then pillDragged = true end
-			dragTarget.Position = UDim2.new(
-				startPos.X.Scale,
-				startPos.X.Offset + delta.X,
-				startPos.Y.Scale,
-				startPos.Y.Offset + delta.Y
-			)
-		end
-	end
-end)
-
-local EndedConn = UserInputService.InputEnded:Connect(function(input)
-	FarmPanel.ScrollingEnabled = true
-	if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		if input == dragInput then
-			dragging = false
-			dragTarget = nil
-			dragInput = nil
-		end
-		slidingSpeed = false
-		slidingTeleportSpeed = false
-	end
-end)
-
--- === Protection: Anti-Fling ===
+-- === Anti-Fling (кэшированный) ===
+local antiFlingParts: { BasePart } = {}
 local AntiFling = {
-	enabled = true,
-	MAX_HORIZONTAL = 60,
-	MAX_UP = 80,
-	MAX_ANGULAR = 15,
-	HEAVY = PhysicalProperties.new(100, 0.3, 0.5),
-	LIGHT = PhysicalProperties.new(0.7, 0.3, 0.5),
-	conns = {},
-	charConn = nil,
-	descConn = nil,
+	enabled = true, MAX_HORIZONTAL = 60, MAX_UP = 80, MAX_ANGULAR = 15,
+	HEAVY = PhysicalProperties.new(100, 0.3, 0.5), LIGHT = PhysicalProperties.new(0.7, 0.3, 0.5),
+	conns = {}, charConn = nil, descConn = nil,
 }
 
-function AntiFling.clampPart(part: BasePart)
-	local v = part.AssemblyLinearVelocity
-	local h = Vector3.new(v.X, 0, v.Z)
-	local vy = v.Y
-	local changed = false
-
-	if h.Magnitude > AntiFling.MAX_HORIZONTAL then
-		h = h.Unit * AntiFling.MAX_HORIZONTAL
-		changed = true
-	end
-	if vy > AntiFling.MAX_UP then
-		vy = AntiFling.MAX_UP
-		changed = true
-	end
-	if changed then
-		part.AssemblyLinearVelocity = Vector3.new(h.X, vy, h.Z)
-	end
-
-	local w = part.AssemblyAngularVelocity
-	if w.Magnitude > AntiFling.MAX_ANGULAR then
-		part.AssemblyAngularVelocity = w.Unit * AntiFling.MAX_ANGULAR
-	end
-end
-
-function AntiFling.setWeight(heavy: boolean)
-	local char = player.Character
+local function rebuildAntiFlingParts(char: Model?)
+	table.clear(antiFlingParts)
 	if not char then return end
 	for _, d in ipairs(char:GetDescendants()) do
 		if d:IsA("BasePart") then
-			d.CustomPhysicalProperties = heavy and AntiFling.HEAVY or AntiFling.LIGHT
+			table.insert(antiFlingParts, d)
+			if AntiFling.enabled then d.CustomPhysicalProperties = AntiFling.HEAVY end
 		end
+	end
+end
+
+function AntiFling.clampPart(part: BasePart)
+	local v = part.AssemblyLinearVelocity; local h = Vector3.new(v.X, 0, v.Z); local vy = v.Y; local changed = false
+	if h.Magnitude > AntiFling.MAX_HORIZONTAL then h = h.Unit * AntiFling.MAX_HORIZONTAL; changed = true end
+	if vy > AntiFling.MAX_UP then vy = AntiFling.MAX_UP; changed = true end
+	if changed then part.AssemblyLinearVelocity = Vector3.new(h.X, vy, h.Z) end
+	local w = part.AssemblyAngularVelocity
+	if w.Magnitude > AntiFling.MAX_ANGULAR then part.AssemblyAngularVelocity = w.Unit * AntiFling.MAX_ANGULAR end
+end
+
+function AntiFling.setWeight(heavy: boolean)
+	for _, d in ipairs(antiFlingParts) do
+		if d and d.Parent then d.CustomPhysicalProperties = heavy and AntiFling.HEAVY or AntiFling.LIGHT end
 	end
 end
 
 function AntiFling.onCharacterAdded(char: Model)
 	task.wait()
 	if isClosed then return end
-	AntiFling.setWeight(AntiFling.enabled)
+	rebuildAntiFlingParts(char)
 	if AntiFling.descConn then AntiFling.descConn:Disconnect() end
 	AntiFling.descConn = char.DescendantAdded:Connect(function(d)
-		if d:IsA("BasePart") and AntiFling.enabled then
-			d.CustomPhysicalProperties = AntiFling.HEAVY
+		if d:IsA("BasePart") and not isClosed then
+			table.insert(antiFlingParts, d)
+			if AntiFling.enabled then d.CustomPhysicalProperties = AntiFling.HEAVY end
 		end
 	end)
 end
 
 function AntiFling.setEnabled(on: boolean)
-	AntiFling.enabled = on
-	AntiFling.setWeight(on)
-	setSwitchVisual(AntiFlingSwitch, AntiFlingKnob, on)
-end
-
-function AntiFling.toggle()
-	playUiSound(ClickSound)
-	AntiFling.setEnabled(not AntiFling.enabled)
+	AntiFling.enabled = on; AntiFling.setWeight(on); setSwitchVisual(AntiFlingSwitch, AntiFlingKnob, on)
 end
 
 table.insert(AntiFling.conns, RunService.Stepped:Connect(function()
 	if not AntiFling.enabled or isClosed then return end
-	local char = player.Character
-	if not char then return end
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") and not part.Anchored then
-			AntiFling.clampPart(part)
-		end
+	for i = #antiFlingParts, 1, -1 do
+		local part = antiFlingParts[i]
+		if part and part.Parent then if not part.Anchored then AntiFling.clampPart(part) end
+		else table.remove(antiFlingParts, i) end
 	end
 end))
 
 AntiFling.charConn = player.CharacterAdded:Connect(AntiFling.onCharacterAdded)
-if player.Character then
-	task.spawn(AntiFling.onCharacterAdded, player.Character)
-end
-
-table.insert(AntiFling.conns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if not gameProcessed and input.KeyCode == Enum.KeyCode.RightControl then
-		AntiFling.setEnabled(not AntiFling.enabled)
-	end
-end))
-
-AntiFlingSwitch.Activated:Connect(function()
-	AntiFling.toggle()
-end)
-
+if player.Character then task.spawn(AntiFling.onCharacterAdded, player.Character) end
+AntiFlingSwitch.Activated:Connect(function() playUiSound(ClickSound); AntiFling.setEnabled(not AntiFling.enabled) end)
 AntiFling.setEnabled(true)
 
 local function shutdown()
 	if isClosed then return end
 	isClosed = true; autoFarmEnabled = false; dragging = false; dragTarget = nil; dragInput = nil; slidingSpeed = false
 	espSnowTokenEnabled = false; espTracerEnabled = false
-	KillAll.Enabled = false; KillAll.RunId += 1
-	KillAll:StopLoop()
+	KillAll.Enabled = false; KillAll.RunId += 1; KillAll:StopLoop()
 	AntiFling.enabled = false
 	for _, c in ipairs(AntiFling.conns) do c:Disconnect() end
-	table.clear(AntiFling.conns)
+	table.clear(AntiFling.conns); table.clear(antiFlingParts)
 	if AntiFling.charConn then AntiFling.charConn:Disconnect() end
 	if AntiFling.descConn then AntiFling.descConn:Disconnect() end
-	AntiFling.setWeight(false)
-	RoleEsp.Murderer = false; RoleEsp.Sheriff = false; RoleEsp.Hero = false; RoleEsp.Innocent = false
-	RoleEsp.clear()
-	clearEspHighlights()
-	clearTracerEsp()
+	RoleEsp.Murderer = false; RoleEsp.Sheriff = false; RoleEsp.Hero = false; RoleEsp.Innocent = false; RoleEsp.clear()
+	clearEspHighlights(); clearTracerEsp()
 	shootEnabled = false; shootRunId += 1
 	if shootDataConn then shootDataConn:Disconnect(); shootDataConn = nil end
 	if murdererTrackConn then murdererTrackConn:Disconnect(); murdererTrackConn = nil end
-	farmRunId += 1; farmSessionId += 1
-	cleanupFlightState(player.Character)
+	farmRunId += 1; farmSessionId += 1; cleanupFlightState(player.Character)
 	if containerRemovingConn then containerRemovingConn:Disconnect(); containerRemovingConn = nil end
-	for _, c in ipairs(roundConnections) do c:Disconnect() end
-	table.clear(roundConnections)
+	for _, c in ipairs(roundConnections) do c:Disconnect() end; table.clear(roundConnections)
 	for plr in pairs(playerDynamicConns) do clearPlayerDynamicWatch(plr) end
 	if LiveSyncConn then LiveSyncConn:Disconnect() end
 	if WorkspaceAddedConn then WorkspaceAddedConn:Disconnect() end
@@ -4120,10 +3064,7 @@ end
 CloseBtn.Activated:Connect(function()
 	if isClosed then return end
 	playUiSound(ClickSound)
-	closeWindowAnimated(function()
-		shutdown()
-		if ScreenGui and ScreenGui.Parent then ScreenGui:Destroy() end
-	end)
+	closeWindowAnimated(function() shutdown(); if ScreenGui and ScreenGui.Parent then ScreenGui:Destroy() end end)
 end)
 ScreenGui.Destroying:Connect(shutdown)
 
