@@ -2695,11 +2695,9 @@ local function startAutoFarm()
 			end
 
 			if isBagFull() then
-				-- Тумблер не выключаем: ждём сброса сумки (новый раунд), фарм продолжится сам
 				cleanupFlightState(player.Character)
-				setStatusText("Status: Bag FULL — waiting next round")
-				task.wait(0.5)
-				continue
+				stopAutoFarm("Status: Bag FULL — AutoFarm OFF")
+				break
 			end
 
 			local char = player.Character
@@ -2994,4 +2992,8 @@ local function ensureGunEquipped()
 	if eq and eq:IsA("Tool") then return eq end
 	local bp = LocalPlayer:FindFirstChild("Backpack")
 	local bg = bp and bp:FindFirstChild("Gun")
-	if not bg or n
+	if not bg or not bg:IsA("Tool") then return nil end
+	h:EquipTool(bg)
+	local el = 0
+	while el < 0.45 do
+		eq = c:FindFirstChild
