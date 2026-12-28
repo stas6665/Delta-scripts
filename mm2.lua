@@ -1,4 +1,4 @@
--- Christmas2026 Hub (Delta Android) - compact locals + full functionality
+-- Christmas2026 Hub (Delta Android) - compact locals, Role ESP no-weapon, Sheriff Shoot Murderer toggle + click/drag split
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -31,7 +31,6 @@ local ItemService = safeReq(ClientServices and ClientServices:FindFirstChild("It
 local DatabaseSync = safeReq(DatabaseFolder and DatabaseFolder:FindFirstChild("Sync"))
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
-local InventoryRemotes = Remotes and Remotes:FindFirstChild("Inventory")
 local GameplayRemotes = Remotes and Remotes:FindFirstChild("Gameplay")
 local CoinCollectedRemote = GameplayRemotes and GameplayRemotes:FindFirstChild("CoinCollected")
 local CoinsStartedRemote = GameplayRemotes and GameplayRemotes:FindFirstChild("CoinsStarted")
@@ -48,14 +47,11 @@ end
 local CFG = {
 	StrictRoundCheck = true,
 	FarmSpeedDefault = 16, FarmSpeedMin = 1, FarmSpeedMax = 30,
-	ClusterRadius = 16, ArrivalRadius = 1.25,
-	CoinTimeout = 6.0, CoinBlacklistTTL = 4.0,
-	MurdererEscapeRadius = 9, MurdererSafeRadius = 15, EscapeSpeed = 38,
-	MurdererScanInterval = 0.12, LiveStateCheckInterval = 0.15, RoleCacheTTL = 90,
+	ArrivalRadius = 1.25, CoinBlacklistTTL = 4.0,
+	MurdererScanInterval = 0.12, LiveStateCheckInterval = 0.15,
 	ContainerSearchCooldown = 0.35,
-	TeleportCooldown = 2.5, TeleportCooldownMin = 0.5, TeleportCooldownMax = 10, TeleportHoldTime = 0.55,
+	TeleportCooldown = 2.5, TeleportCooldownMin = 0.5, TeleportCooldownMax = 10,
 	VoidAnchorPosition = Vector3.new(0, -140, 0),
-	HeadTouchMargin = 0.04, UndergroundMargin = 0.18,
 	TargetCoins = 100000,
 	GingersprayImage = "rbxassetid://11314183959",
 	FallbackSnowTokenIcon = "rbxassetid://11314183959",
@@ -68,6 +64,10 @@ local CFG = {
 	ShotCooldown = 0.75, MaxShotDistance = 10000,
 	MinLeadTime = 0.02, MaxLeadTime = 0.6, ExtraLead = 0.03, SampleWindow = 0.3,
 	TeleportJump = 100, TeleportSettle = 0.15,
+	-- Замени на UDim2.fromOffset(5, 5), если нужен буквально квадрат 5x5 px
+	FloatingShootSize = UDim2.fromOffset(114, 62),
+	FloatingShootPos = UDim2.new(0.82, 0, 0.62, 0),
+	DragThreshold = 10,
 }
 
 local ST = {
@@ -81,18 +81,20 @@ local ST = {
 	teleportReturn = nil,
 	espSnow = false,
 	espTracer = false,
+	espMurderer = false,
+	espSheriff = false,
+	espHero = false,
+	espInnocent = false,
 	sheriffAimbot = false,
 	aimbotConn = nil,
 	lastAimbotEquip = 0,
+	sheriffShootToggle = false,
 	pickGun = false,
 	pickGunRun = 0,
-	pickGunConn = nil,
 	shootEnabled = false,
 	shootRun = 0,
 	shootingBusy = false,
 	lastShotT = 0,
-	shootDataConn = nil,
-	murdererTrackConn = nil,
 	aimPart = nil,
 	aimSamples = {},
 	aimTeleportUntil = 0,
@@ -110,28 +112,22 @@ local ST = {
 	teleportAnchor = nil,
 	bagMax = nil,
 	bagCoins = 0,
-	resolvedIcon = "",
 	activeTargetCoin = nil,
 	activeTargetPos = nil,
 	lastTeleportTick = 0,
-	teleportLastCoinPos = nil,
 	lobbyCache = false,
 	lobbyTime = -math.huge,
 	roles = {},
-	roundData = {},
+	roleHooked = {},
 	collected = {},
 	murdererPos = {},
-	dynConns = {},
-	roundConns = {},
 	espHighlights = {},
 	tracer = { att0 = nil, att1 = nil, beam = nil, bb = nil, lbl = nil },
 }
 
 local CC = {
 	noclipParts = {}, noclipSnap = {}, noclipActive = false, noclipConn = nil, descConn = nil,
-	controlsLocked = false, cachedControls = nil,
-	animDisabled = false, savedTracks = {}, animPlayedConn = nil, savedAnimEnabled = nil,
-	savedPlatformStand = nil, savedAnchored = {},
+	controlsLocked = false, animDisabled = false, animPlayedConn = nil, savedAnchored = {},
 	ao = nil, lv = nil, att = nil,
 }
 
@@ -140,7 +136,7 @@ local UI = {
 	toastHolder = nil, balanceLbl = nil, tokenIcon = nil, bagLbl = nil, bagCaption = nil, bagIcon = nil,
 	goalLbl = nil, goalIcon = nil, statusLbl = nil, farmPanel = nil, methodHeader = nil, methodBody = nil,
 	methodBtns = {}, setAnchorBtn = nil, sliderTrack = nil, sliderFill = nil, speedHeader = nil,
-	tpTrack = nil, tpFill = nil, tpHeader = nil, shootBtn = nil,
+	tpTrack = nil, tpFill = nil, tpHeader = nil, floatingShootBtn = nil,
 	tabs = {}, switches = {}, dragBlocks = {}, clickSound = nil,
 }
 
@@ -189,6 +185,76 @@ local function setBagCount(amount, maxAmount)
 	if ST.bagMax and ST.bagMax > 0 and ST.bagCoins < ST.bagMax and UI.bagCaption.Text == "FULL!" then
 		UI.bagCaption.Text = "В сумке"
 	end
+end
+
+local function normalizeRoleName(raw)
+	if type(raw) ~= "string" or raw == "" then return nil end
+	local low = string.lower(raw)
+	if low:find("murder", 1, true) or low == "killer" then return "Murderer" end
+	if low:find("sheriff", 1, true) then return "Sheriff" end
+	if low:find("hero", 1, true) then return "Hero" end
+	if low:find("innocent", 1, true) then return "Innocent" end
+	return nil
+end
+
+local function upsertRoleCache(key, entry)
+	if type(entry) ~= "table" then return end
+	local plr = (typeof(key) == "Instance" and key:IsA("Player") and key)
+		or (typeof(entry.Player) == "Instance" and entry.Player:IsA("Player") and entry.Player)
+		or (type(entry.PlayerName) == "string" and Players:FindFirstChild(entry.PlayerName))
+		or (type(key) == "string" and Players:FindFirstChild(key))
+	local name = (plr and plr.Name)
+		or (type(entry.PlayerName) == "string" and entry.PlayerName)
+		or (type(key) == "string" and key)
+	if not name or name == "" then return end
+
+	local prev = ST.roles[name]
+	local role = normalizeRoleName(entry.Role or entry.role or entry.PlayerRole) or (prev and prev.Role) or ""
+	local dead = (entry.Dead == true or entry.IsDead == true or entry.Eliminated == true)
+	if entry.Dead == nil and entry.IsDead == nil and entry.Eliminated == nil and prev then
+		dead = prev.Dead == true
+	end
+	ST.roles[name] = { Role = role, Dead = dead, updatedAt = os.clock() }
+	if role ~= "" and not dead then ST.hasRoleData = true end
+end
+
+local function syncRolesFromRemotesNoWeapon()
+	for _, root in ipairs({ GameplayRemotes, Remotes }) do
+		if root then
+			for _, rem in ipairs(root:GetDescendants()) do
+				if rem:IsA("RemoteEvent") and not ST.roleHooked[rem] then
+					ST.roleHooked[rem] = true
+					local n = string.lower(rem.Name)
+					if n:find("role", 1, true) or n:find("playerdata", 1, true) or n:find("round", 1, true) or n:find("sync", 1, true) then
+						rem.OnClientEvent:Connect(function(a, b)
+							if type(a) == "table" then
+								if a.Role ~= nil or a.role ~= nil or a.Dead ~= nil or a.PlayerName ~= nil then
+									upsertRoleCache(a.PlayerName or a.Name or a.UserId, a)
+								else
+									for k, v in pairs(a) do
+										if type(v) == "table" then upsertRoleCache(k, v)
+										elseif type(v) == "string" then upsertRoleCache(k, { Role = v, Dead = false }) end
+									end
+								end
+							elseif type(b) == "table" then
+								upsertRoleCache(a, b)
+							elseif type(a) == "string" and type(b) == "string" and a == LP.Name then
+								upsertRoleCache(a, { Role = b, Dead = false })
+							end
+						end)
+					end
+				end
+			end
+		end
+	end
+end
+
+local function resolvePlayerRoleNoWeapon(plr)
+	if not plr or plr == LP then return nil end
+	local e = ST.roles[plr.Name]
+	if e and e.Dead then return nil end
+	if plr:GetAttribute("Dead") == true then return nil end
+	return normalizeRoleName(plr:GetAttribute("Role")) or (e and normalizeRoleName(e.Role)) or nil
 end
 
 -- === Build GUI ===
@@ -337,7 +403,6 @@ do
 		btn.Font = Enum.Font.GothamBold; btn.BackgroundColor3 = bg; btn.AutoLocalize = false; btn.TextColor3 = Color3.new(1, 1, 1); btn.TextScaled = true; btn.BorderSizePixel = 0
 		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 10)
 		local st = Instance.new("UIStroke", btn); st.Color = Color3.fromRGB(36, 56, 78); st.Thickness = 1.5
-		Instance.new("UIStroke", btn).Thickness = 1.5
 	end
 
 	makeSwitch(fp, "AutoFarm", "Auto Farm", 1, false)
@@ -416,18 +481,14 @@ do
 	Instance.new("UIStroke", pTitle).Thickness = 2; UI.dragBlocks[pp] = true
 	makeSwitch(pp, "AntiFling", "Anti-Fling", 2, true)
 
-	-- Sheriff tab
-	local shPanel = Instance.new("Frame"); shPanel.Position = UDim2.fromScale(0.02, 0.15); shPanel.Size = UDim2.fromScale(0.96, 0.22); shPanel.BackgroundColor3 = CFG.BarColor; shPanel.BackgroundTransparency = 0.12; shPanel.BorderSizePixel = 0; shPanel.ZIndex = 4; shPanel.Parent = sheriffTab
+	-- Sheriff tab: Aimbot + Shoot Murderer toggle
+	local shPanel = Instance.new("Frame"); shPanel.Position = UDim2.fromScale(0.02, 0.15); shPanel.Size = UDim2.fromScale(0.96, 0.36); shPanel.BackgroundColor3 = CFG.BarColor; shPanel.BackgroundTransparency = 0.12; shPanel.BorderSizePixel = 0; shPanel.ZIndex = 4; shPanel.Parent = sheriffTab
 	Instance.new("UICorner", shPanel).CornerRadius = UDim.new(0, 12); Instance.new("UIStroke", shPanel).Color = Color3.fromRGB(48, 76, 108)
-	local shPad = Instance.new("UIPadding", shPanel); shPad.PaddingTop = UDim.new(0, 8); shPad.PaddingBottom = UDim.new(0, 8); shPad.PaddingLeft = UDim.new(0, 12); shPad.PaddingRight = UDim.new(0, 12)
+	local shPad = Instance.new("UIPadding", shPanel); shPad.PaddingTop = UDim.new(0, 10); shPad.PaddingBottom = UDim.new(0, 10); shPad.PaddingLeft = UDim.new(0, 12); shPad.PaddingRight = UDim.new(0, 12)
+	local shList = Instance.new("UIListLayout", shPanel); shList.SortOrder = Enum.SortOrder.LayoutOrder; shList.Padding = UDim.new(0, 10)
 	UI.dragBlocks[shPanel] = true
 	makeSwitch(shPanel, "SheriffAimbot", "Aimbot", 1, false)
-
-	local shBtn = Instance.new("TextButton"); shBtn.Name = "SheriffShootMurderer"; shBtn.AnchorPoint = Vector2.new(0.5, 0.5); shBtn.Position = UDim2.fromScale(0.5, 0.64); shBtn.Size = UDim2.fromScale(0.3, 0.44); shBtn.BackgroundColor3 = Color3.new(1, 1, 1); shBtn.Text = "Shoot Murderer"; shBtn.ZIndex = 5; shBtn.Parent = sheriffTab
-	styleBtn(shBtn, Color3.new(1, 1, 1))
-	local shAsp = Instance.new("UIAspectRatioConstraint", shBtn); shAsp.AspectRatio = 3 / 5; shAsp.DominantAxis = Enum.DominantAxis.Height
-	local shGrad = Instance.new("UIGradient", shBtn); shGrad.Rotation = 90; shGrad.Color = ColorSequence.new(Color3.fromRGB(210, 238, 255), Color3.fromRGB(95, 165, 205))
-	UI.shootBtn, UI.dragBlocks[shBtn] = shBtn, true
+	makeSwitch(shPanel, "SheriffShootToggle", "Shoot Murderer", 2, false)
 
 	local pill = Instance.new("TextButton"); pill.Name = "MiniPill"; pill.AnchorPoint = Vector2.new(0.5, 0.5); pill.Size = UDim2.fromOffset(220, 42); pill.Position = UDim2.fromScale(0.5, 0.15); pill.BackgroundColor3 = Color3.fromRGB(95, 165, 205); pill.Text = "Рождество Hub"; pill.AutoLocalize = false; pill.Font = Enum.Font.GothamBold; pill.TextColor3 = Color3.new(1, 1, 1); pill.TextScaled = true; pill.BorderSizePixel = 0; pill.Visible = false; pill.Active = true; pill.ZIndex = 12; pill.Parent = sg
 	Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 21); Instance.new("UIStroke", pill).Color = Color3.fromRGB(48, 76, 108)
@@ -440,7 +501,6 @@ do
 	local function updateIcons()
 		local ok, info = pcall(function() return ItemService and ItemService:GetDisplayInfo(CurrencyName, "Materials") end)
 		local img = (ok and info and info.Image) or (DatabaseSync and DatabaseSync.Materials and DatabaseSync.Materials[CurrencyName] and DatabaseSync.Materials[CurrencyName].Image) or CFG.FallbackSnowTokenIcon
-		ST.resolvedIcon = img
 		UI.tokenIcon.Image, UI.bagIcon.Image, UI.goalIcon.Image = img, img, img
 	end
 	local function updateLabels()
@@ -539,10 +599,9 @@ do
 	end
 	local function getRoleDead()
 		if not isAliveChar(LP.Character) or isLobby() then return "", true end
-		local r = LP:GetAttribute("Role")
+		local r = normalizeRoleName(LP:GetAttribute("Role")) or ""
 		local e = ST.roles[LP.Name]
-		if type(r) ~= "string" or r == "" then r = (e and not e.Dead and e.Role) or "" end
-		if r ~= "Murderer" and r ~= "Sheriff" and r ~= "Innocent" then r = "" end
+		if r == "" then r = (e and not e.Dead and normalizeRoleName(e.Role)) or "" end
 		return r, (LP:GetAttribute("Dead") == true) or (e and e.Dead == true)
 	end
 	local function refreshMurderers()
@@ -550,8 +609,7 @@ do
 		for _, p in ipairs(Players:GetPlayers()) do
 			if p ~= LP and isAliveChar(p.Character) then
 				local e = ST.roles[p.Name]
-				local bp = p:FindFirstChildOfClass("Backpack")
-				local isM = (e and e.Role == "Murderer" and not e.Dead) or p:GetAttribute("Role") == "Murderer" or p.Character:FindFirstChild("Knife") or (bp and bp:FindFirstChild("Knife"))
+				local isM = (e and e.Role == "Murderer" and not e.Dead) or normalizeRoleName(p:GetAttribute("Role")) == "Murderer"
 				local hrp = p.Character:FindFirstChild("HumanoidRootPart")
 				if isM and hrp then table.insert(ST.murdererPos, hrp.Position) end
 			end
@@ -576,7 +634,7 @@ do
 		end
 	end
 
-	-- Role ESP & Snow ESP & Tracer
+	-- Role ESP (no weapon checks) & Snow ESP & Tracer
 	local espEntries = {}
 	local function clearRoleEsp()
 		for p, e in pairs(espEntries) do pcall(function() e.hl:Destroy(); e.bb:Destroy() end); espEntries[p] = nil end
@@ -598,18 +656,15 @@ do
 		end
 
 		local colors = { Murderer = Color3.fromRGB(255, 60, 60), Sheriff = Color3.fromRGB(60, 140, 255), Hero = Color3.fromRGB(255, 220, 60), Innocent = Color3.fromRGB(80, 230, 120) }
-		local anyRole = UI.switches.EspMurderer and false
-		for _, k in ipairs({ "EspMurderer", "EspSheriff", "EspHero", "EspInnocent" }) do
-			if ST[k] then anyRole = true; break end
-		end
+		local anyRole = ST.espMurderer or ST.espSheriff or ST.espHero or ST.espInnocent
 		if not anyRole then clearRoleEsp() else
 			for _, p in ipairs(Players:GetPlayers()) do
 				local c = p.Character; local hrp = c and c:FindFirstChild("HumanoidRootPart")
-				local e = ST.roles[p.Name]; local r = (p ~= LP and c and hrp and not (e and e.Dead)) and (p:GetAttribute("Role") or (e and e.Role)) or nil
+				local r = (p ~= LP and c and hrp and isAliveChar(c)) and resolvePlayerRoleNoWeapon(p) or nil
 				local show = (r == "Murderer" and ST.espMurderer) or (r == "Sheriff" and ST.espSheriff) or (r == "Hero" and ST.espHero) or (r == "Innocent" and ST.espInnocent)
 				if show and colors[r] then
 					local ent = espEntries[p]
-					if not ent or ent.hl.Parent ~= c then
+					if not ent or not ent.hl.Parent or ent.hl.Parent ~= c then
 						if ent then pcall(function() ent.hl:Destroy(); ent.bb:Destroy() end) end
 						local hl = Instance.new("Highlight"); hl.Adornee = c; hl.Parent = c; hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop; hl.OutlineColor = Color3.new(1, 1, 1); hl.FillTransparency = 0.55
 						local bb = Instance.new("BillboardGui"); bb.Size = UDim2.fromOffset(260, 30); bb.StudsOffset = Vector3.new(0, 3, 0); bb.AlwaysOnTop = true; bb.Adornee = c:FindFirstChild("Head") or hrp; bb.Parent = c
@@ -645,15 +700,14 @@ do
 	-- Murderer & Aimbot helpers
 	local function getMurdererChar()
 		for name, e in pairs(ST.roles) do
-			if type(e.Role) == "string" and string.lower(e.Role):find("murder") and not e.Dead then
+			if e.Role == "Murderer" and not e.Dead then
 				local p = Players:FindFirstChild(name)
 				if p and p ~= LP and isAliveChar(p.Character) then return p.Character end
 			end
 		end
 		for _, p in ipairs(Players:GetPlayers()) do
-			if p ~= LP and isAliveChar(p.Character) then
-				local bp = p:FindFirstChildOfClass("Backpack")
-				if p.Character:FindFirstChild("Knife") or (bp and bp:FindFirstChild("Knife")) then return p.Character end
+			if p ~= LP and isAliveChar(p.Character) and normalizeRoleName(p:GetAttribute("Role")) == "Murderer" then
+				return p.Character
 			end
 		end
 		return nil
@@ -706,7 +760,7 @@ do
 			local gun = c:FindFirstChild("Gun")
 			if not (gun and gun:IsA("Tool")) then
 				if (os.clock() - ST.lastAimbotEquip) >= 0.25 then
-					local bg = LP:FindFirstChildOfClass("Backpack") and LP.Backpack:FindFirstChild("Gun")
+					local bg = LP:FindFirstChild("Backpack") and LP.Backpack:FindFirstChild("Gun")
 					if bg and bg:IsA("Tool") then ST.lastAimbotEquip = os.clock(); pcall(function() h:EquipTool(bg) end) end
 				end
 				return
@@ -716,6 +770,112 @@ do
 			local cam = workspace.CurrentCamera
 			if part and cam then cam.CFrame = CFrame.lookAt(cam.CFrame.Position, getAimPos(part)) end
 		end)
+	end
+
+	-- Floating Shoot Murderer button (clear click vs drag distinction)
+	local floatDrag = {
+		active = false,
+		moved = false,
+		suppressClick = false,
+		start = Vector3.zero,
+		origin = UDim2.new(),
+		connChanged = nil,
+		connEnded = nil,
+	}
+	local function destroyFloatingShootBtn()
+		if floatDrag.connChanged then floatDrag.connChanged:Disconnect(); floatDrag.connChanged = nil end
+		if floatDrag.connEnded then floatDrag.connEnded:Disconnect(); floatDrag.connEnded = nil end
+		floatDrag.active = false
+		floatDrag.moved = false
+		floatDrag.suppressClick = false
+		if UI.floatingShootBtn then
+			pcall(function() UI.floatingShootBtn:Destroy() end)
+			UI.floatingShootBtn = nil
+		end
+	end
+	local function setSheriffShootToggle(on)
+		ST.sheriffShootToggle = on
+		setSw("SheriffShootToggle", on)
+		destroyFloatingShootBtn()
+		if not on or ST.closed then return end
+
+		local btn = Instance.new("TextButton")
+		btn.Name = "FloatingShootMurderer"
+		btn.AnchorPoint = Vector2.new(0.5, 0.5)
+		btn.Size = CFG.FloatingShootSize
+		btn.Position = CFG.FloatingShootPos
+		btn.BackgroundColor3 = Color3.fromRGB(36, 86, 148)
+		btn.Text = "Shoot Murderer"
+		btn.AutoLocalize = false
+		btn.Font = Enum.Font.GothamBold
+		btn.TextColor3 = Color3.new(1, 1, 1)
+		btn.TextScaled = true
+		btn.TextStrokeColor3 = Color3.new(0, 0, 0)
+		btn.TextStrokeTransparency = 0
+		btn.BorderSizePixel = 0
+		btn.Active = true
+		btn.ZIndex = 30
+		btn.Parent = sg
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 12)
+
+		local st = Instance.new("UIStroke", btn)
+		st.Color = Color3.fromRGB(14, 34, 78)
+		st.Thickness = 2.5
+		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+		btn.InputBegan:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+				floatDrag.active = true
+				floatDrag.moved = false
+				floatDrag.suppressClick = false
+				floatDrag.start = i.Position
+				floatDrag.origin = btn.Position
+			end
+		end)
+
+		floatDrag.connChanged = UserInputService.InputChanged:Connect(function(i)
+			if not floatDrag.active or ST.closed or not UI.floatingShootBtn then return end
+			if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+				local delta = i.Position - floatDrag.start
+				if delta.Magnitude >= CFG.DragThreshold then
+					floatDrag.moved = true
+					floatDrag.suppressClick = true
+				end
+				if floatDrag.moved then
+					UI.floatingShootBtn.Position = UDim2.new(
+						floatDrag.origin.X.Scale,
+						floatDrag.origin.X.Offset + delta.X,
+						floatDrag.origin.Y.Scale,
+						floatDrag.origin.Y.Offset + delta.Y
+					)
+				end
+			end
+		end)
+
+		floatDrag.connEnded = UserInputService.InputEnded:Connect(function(i)
+			if not floatDrag.active then return end
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+				local wasDragged = floatDrag.suppressClick
+				floatDrag.active = false
+				floatDrag.moved = false
+				task.defer(function()
+					if wasDragged then
+						floatDrag.suppressClick = false
+					end
+				end)
+			end
+		end)
+
+		btn.Activated:Connect(function()
+			if floatDrag.suppressClick then
+				floatDrag.suppressClick = false
+				return
+			end
+			playClick()
+			shootMurderer()
+		end)
+
+		UI.floatingShootBtn = btn
 	end
 
 	-- AutoFarm loop
@@ -773,6 +933,7 @@ do
 	UI.switches.AutoFarm.btn.Activated:Connect(function() playClick(); if ST.autoFarm then stopFarm("Status: Stopped") else startFarm() end end)
 	UI.switches.AvoidMurderer.btn.Activated:Connect(function() playClick(); ST.avoidMurderer = not ST.avoidMurderer; setSw("AvoidMurderer", ST.avoidMurderer) end)
 	UI.switches.SheriffAimbot.btn.Activated:Connect(function() playClick(); setSheriffAimbot(not ST.sheriffAimbot) end)
+	UI.switches.SheriffShootToggle.btn.Activated:Connect(function() playClick(); setSheriffShootToggle(not ST.sheriffShootToggle) end)
 	UI.switches.ShootMurderer.btn.Activated:Connect(function()
 		playClick(); ST.shootEnabled = not ST.shootEnabled; ST.shootRun += 1; local r = ST.shootRun; setSw("ShootMurderer", ST.shootEnabled)
 		if ST.shootEnabled then
@@ -824,7 +985,9 @@ do
 	end)
 
 	for _, s in ipairs({ { "EspSnowToken", "espSnow" }, { "CoinTracerESP", "espTracer" }, { "EspMurderer", "espMurderer" }, { "EspSheriff", "espSheriff" }, { "EspHero", "espHero" }, { "EspInnocent", "espInnocent" } }) do
-		UI.switches[s[1]].btn.Activated:Connect(function() playClick(); ST[s[2]] = not ST[s[2]]; setSw(s[1], ST[s[2]]); refreshEsp() end)
+		UI.switches[s[1]].btn.Activated:Connect(function()
+			playClick(); ST[s[2]] = not ST[s[2]]; setSw(s[1], ST[s[2]]); syncRolesFromRemotesNoWeapon(); refreshEsp()
+		end)
 	end
 
 	-- Anti-Fling
@@ -847,7 +1010,6 @@ do
 		btn.Activated:Connect(function() playClick(); ST.farmMethod = name; for k, b in pairs(UI.methodBtns) do b.BackgroundColor3 = k == name and CFG.SwitchOn or CFG.SwitchOff end end)
 	end
 	UI.setAnchorBtn.Activated:Connect(function() playClick(); if ST.voidAnchor then pcall(function() ST.voidAnchor:Destroy() end); ST.voidAnchor = nil end; getVoidAnchor(); UI.setAnchorBtn.Text = "Void anchor reset" end)
-	UI.shootBtn.Activated:Connect(function() playClick(); shootMurderer() end)
 
 	local slidingSpd, slidingTp = false, false
 	local function updSpd(x)
@@ -884,24 +1046,30 @@ do
 	attachDrag(UI.pill, UI.pill)
 	UserInputService.InputChanged:Connect(function(i)
 		if ST.closed then return end
-		if slidingSpd and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then updSpd(i.Position.X); return end
-		if slidingTp and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then updTp(i.Position.X); return end
-		if dragging and dragTarget and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-			local delta = i.Position - dragStart
-			if dragTarget == UI.pill and delta.Magnitude > 8 then pillDragged = true end
-			dragTarget.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+			if slidingSpd then updSpd(i.Position.X); return end
+			if slidingTp then updTp(i.Position.X); return end
+			if dragging and dragTarget then
+				local delta = i.Position - dragStart
+				if dragTarget == UI.pill and delta.Magnitude > 8 then pillDragged = true end
+				dragTarget.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+			end
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(i)
 		UI.farmPanel.ScrollingEnabled = true
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging, dragTarget, slidingSpd, slidingTp = false, nil, false, false end
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging, dragTarget, slidingSpd, slidingTp = false, nil, false, false
+		end
 	end)
 
 	minBtn.Activated:Connect(function() playClick(); UI.win.Visible = false; UI.pill.Position = UDim2.fromScale(0.5, 0.15); UI.pill.Visible = true end)
 	UI.pill.Activated:Connect(function() if pillDragged then pillDragged = false; return end; UI.pill.Visible = false; UI.win.Visible = true; playClick() end)
 	closeBtn.Activated:Connect(function()
-		playClick(); ST.closed = true; ST.autoFarm = false; ST.sheriffAimbot = false; ST.fullBagAction = false; ST.pickGun = false; ST.shootEnabled = false
+		playClick(); ST.closed = true; ST.autoFarm = false; ST.sheriffAimbot = false; ST.sheriffShootToggle = false; ST.fullBagAction = false; ST.pickGun = false; ST.shootEnabled = false
 		if ST.aimbotConn then ST.aimbotConn:Disconnect() end
+		destroyFloatingShootBtn()
+		clearRoleEsp()
 		cleanupFlight(LP.Character)
 		if ST.voidAnchor then pcall(function() ST.voidAnchor:Destroy() end) end
 		sg:Destroy()
@@ -925,12 +1093,13 @@ do
 		CoinsStartedRemote.OnClientEvent:Connect(function() table.clear(ST.roles); ST.roundActive = true; ST.fullBagAction = false; setBagCount(0, ST.bagMax); syncLive(false) end)
 	end
 
+	syncRolesFromRemotesNoWeapon()
 	local lastScan, lastSync, lastEsp = 0, 0, 0
 	RunService.Heartbeat:Connect(function()
 		if ST.closed then return end
 		local now = os.clock()
 		if now - lastScan >= CFG.MurdererScanInterval then lastScan = now; refreshMurderers() end
-		if now - lastSync >= CFG.LiveStateCheckInterval then lastSync = now; syncLive(false) end
+		if now - lastSync >= CFG.LiveStateCheckInterval then lastSync = now; syncRolesFromRemotesNoWeapon(); syncLive(false) end
 		if now - lastEsp >= 0.15 then lastEsp = now; refreshEsp() end
 	end)
 
