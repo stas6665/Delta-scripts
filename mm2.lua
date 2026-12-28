@@ -1,4 +1,4 @@
--- Christmas2026 Hub (Delta Android) - compact locals, Role ESP no-weapon, Sheriff Shoot Murderer toggle + click/drag split
+-- Christmas2026 Hub (Delta Android) - full non-simplified build
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -48,10 +48,12 @@ local CFG = {
 	StrictRoundCheck = true,
 	FarmSpeedDefault = 16, FarmSpeedMin = 1, FarmSpeedMax = 30,
 	ArrivalRadius = 1.25, CoinBlacklistTTL = 4.0,
+	MurdererEscapeRadius = 9, MurdererSafeRadius = 15, EscapeSpeed = 38,
 	MurdererScanInterval = 0.12, LiveStateCheckInterval = 0.15,
 	ContainerSearchCooldown = 0.35,
 	TeleportCooldown = 2.5, TeleportCooldownMin = 0.5, TeleportCooldownMax = 10,
 	VoidAnchorPosition = Vector3.new(0, -140, 0),
+	UndergroundOffset = 3.2,
 	TargetCoins = 100000,
 	GingersprayImage = "rbxassetid://11314183959",
 	FallbackSnowTokenIcon = "rbxassetid://11314183959",
@@ -537,11 +539,31 @@ do
 			table.clear(CC.savedAnchored)
 		end
 	end
+	local function setNoclip(char, on)
+		if not char then return end
+		if on then
+			for _, d in ipairs(char:GetDescendants()) do
+				if d:IsA("BasePart") then
+					if CC.noclipSnap[d] == nil then CC.noclipSnap[d] = d.CanCollide end
+					d.CanCollide = false
+				end
+			end
+			CC.noclipActive = true
+		elseif CC.noclipActive then
+			for p, prev in pairs(CC.noclipSnap) do
+				if typeof(p) == "Instance" and p:IsA("BasePart") and p.Parent then
+					pcall(function() p.CanCollide = prev end)
+				end
+			end
+			table.clear(CC.noclipSnap)
+			CC.noclipActive = false
+		end
+	end
 	local function cleanupFlight(char)
 		if CC.descConn then CC.descConn:Disconnect(); CC.descConn = nil end
 		if CC.noclipConn then CC.noclipConn:Disconnect(); CC.noclipConn = nil end
-		for p, prev in pairs(CC.noclipSnap) do if typeof(p) == "Instance" and p:IsA("BasePart") and p.Parent then pcall(function() p.CanCollide = prev end) end end
-		table.clear(CC.noclipSnap); table.clear(CC.noclipParts); CC.noclipActive = false
+		setNoclip(char, false)
+		table.clear(CC.noclipParts)
 		if CC.lv then pcall(function() CC.lv:Destroy() end); CC.lv = nil end
 		if CC.ao then pcall(function() CC.ao:Destroy() end); CC.ao = nil end
 		if CC.att then pcall(function() CC.att:Destroy() end); CC.att = nil end
@@ -878,7 +900,23 @@ do
 		UI.floatingShootBtn = btn
 	end
 
-	-- AutoFarm loop
+	-- AutoFarm loop (Fast / Teleport void head-touch / Underground + Avoid Murderer)
+	local function getCoinPos(inst)
+		if not inst or not inst.Parent then return nil end
+		local vis = inst.Name == "Coin_Server" and inst:FindFirstChild("CoinVisual") or inst
+		if not vis then return nil end
+		if vis:IsA("BasePart") then return vis.Position end
+		if vis:IsA("Model") then return vis:GetPivot().Position end
+		return nil
+	end
+	local function nearestMurdererDist(pos)
+		local best = math.huge
+		for _, mp in ipairs(ST.murdererPos) do
+			local d = (mp - pos).Magnitude
+			if d < best then best = d end
+		end
+		return best
+	end
 	local function stopFarm(msg)
 		ST.autoFarm = false; ST.activeTargetCoin, ST.activeTargetPos = nil, nil; ST.farmRun += 1; ST.farmSession += 1
 		cleanupFlight(LP.Character)
@@ -895,35 +933,130 @@ do
 		ST.autoFarm = true; ST.farmRun += 1; ST.farmSession += 1; local run = ST.farmRun
 		setSw("AutoFarm", true); syncLive(false)
 		task.spawn(function()
+			local lastTick = os.clock()
 			while ST.autoFarm and run == ST.farmRun and not ST.closed do
+				local now = os.clock()
+				local dt = math.clamp(now - lastTick, 0.01, 0.12)
+				lastTick = now
+
 				local r, dead = getRoleDead(); local cc = getCC(true)
-				if dead or r == "" or not cc or ST.fullBagAction or isBagFull() then cleanupFlight(LP.Character); task.wait(0.2); continue end
+				if dead or r == "" or not cc or ST.fullBagAction or isBagFull() then
+					cleanupFlight(LP.Character)
+					task.wait(0.2)
+					continue
+				end
+
 				local c = LP.Character; local hrp = c and c:FindFirstChild("HumanoidRootPart"); local hum = c and c:FindFirstChildOfClass("Humanoid")
 				if not (hrp and hum) then task.wait(0.1); continue end
+
 				local best, bestPos, bestD = nil, nil, math.huge
 				for _, ch in ipairs(cc:GetChildren()) do
-					if (ch.Name == "Coin_Server" or ch.Name == "CoinVisual") and (ST.collected[ch] or 0) <= os.clock() then
-						local vis = ch.Name == "Coin_Server" and ch:FindFirstChild("CoinVisual") or ch
-						local pos = vis and (vis:IsA("BasePart") and vis.Position or (vis:IsA("Model") and vis:GetPivot().Position))
-						if pos then local d = (pos - hrp.Position).Magnitude; if d < bestD then best, bestPos, bestD = ch, pos, d end end
+					if (ch.Name == "Coin_Server" or ch.Name == "CoinVisual") and (ST.collected[ch] or 0) <= now then
+						local pos = getCoinPos(ch)
+						if pos then
+							local mDist = nearestMurdererDist(pos)
+							if (not ST.avoidMurderer) or mDist >= CFG.MurdererEscapeRadius then
+								local d = (pos - hrp.Position).Magnitude
+								if d < bestD then best, bestPos, bestD = ch, pos, d end
+							end
+						end
 					end
 				end
-				if not best then ST.activeTargetCoin, ST.activeTargetPos = nil, nil; task.wait(0.15); continue end
+
+				if ST.avoidMurderer and nearestMurdererDist(hrp.Position) < CFG.MurdererEscapeRadius then
+					local closestM, closestD = nil, math.huge
+					for _, mp in ipairs(ST.murdererPos) do
+						local d = (mp - hrp.Position).Magnitude
+						if d < closestD then closestM, closestD = mp, d end
+					end
+					if closestM then
+						local away = hrp.Position - closestM
+						away = Vector3.new(away.X, 0, away.Z)
+						if away.Magnitude < 0.1 then away = Vector3.new(1, 0, 0) end
+						setNoclip(c, true)
+						pcall(function()
+							hrp.AssemblyLinearVelocity = Vector3.zero
+							hrp.CFrame = hrp.CFrame + away.Unit * (CFG.EscapeSpeed * dt)
+						end)
+						setStatus("Status: Avoiding Murderer...")
+						task.wait()
+						continue
+					end
+				end
+
+				if not best or not bestPos then
+					ST.activeTargetCoin, ST.activeTargetPos = nil, nil
+					setStatus("Status: Searching coins...")
+					task.wait(0.15)
+					continue
+				end
+
 				ST.activeTargetCoin, ST.activeTargetPos = best, bestPos
+
 				if ST.farmMethod == "Teleport" then
-					if (os.clock() - ST.lastTeleportTick) >= ST.teleportCooldown then
-						ST.lastTeleportTick = os.clock(); ST.collected[best] = os.clock() + CFG.CoinBlacklistTTL
-						pcall(function() hrp.CFrame = CFrame.new(bestPos + Vector3.new(0, 1.5, 0)) end)
+					if not ST.teleportReturn then ST.teleportReturn = hrp.CFrame end
+					local anchor = getVoidAnchor()
+					if (now - ST.lastTeleportTick) >= ST.teleportCooldown then
+						ST.lastTeleportTick = now; ST.collected[best] = now + CFG.CoinBlacklistTTL
+						setNoclip(c, true)
+						pcall(function()
+							hrp.AssemblyLinearVelocity = Vector3.zero
+							hrp.CFrame = CFrame.new(bestPos + Vector3.new(0, 0.25, 0))
+						end)
+						setStatus("Status: Teleport collecting...")
+						task.wait(0.14)
+						if ST.autoFarm and run == ST.farmRun and hrp.Parent then
+							pcall(function()
+								hrp.AssemblyLinearVelocity = Vector3.zero
+								hrp.CFrame = anchor.CFrame + Vector3.new(0, 3, 0)
+							end)
+						end
+					else
+						if (hrp.Position - anchor.Position).Magnitude > 12 then
+							pcall(function()
+								hrp.AssemblyLinearVelocity = Vector3.zero
+								hrp.CFrame = anchor.CFrame + Vector3.new(0, 3, 0)
+							end)
+						end
+						setStatus(("Status: Void wait (%.1fs)"):format(math.max(0, ST.teleportCooldown - (now - ST.lastTeleportTick))))
 					end
 					task.wait(0.05)
-				else
+
+				elseif ST.farmMethod == "Underground" then
+					setNoclip(c, true)
+					local targetPos = bestPos - Vector3.new(0, CFG.UndergroundOffset, 0)
+					local toT = targetPos - hrp.Position
+					if toT.Magnitude <= CFG.ArrivalRadius then
+						ST.collected[best] = now + CFG.CoinBlacklistTTL
+						pcall(function()
+							hrp.AssemblyLinearVelocity = Vector3.zero
+							hrp.CFrame = CFrame.new(bestPos)
+						end)
+						task.wait(0.06)
+					else
+						local step = math.min(toT.Magnitude, ST.farmSpeed * dt)
+						pcall(function()
+							hrp.AssemblyLinearVelocity = Vector3.zero
+							hrp.CFrame = CFrame.new(hrp.Position + toT.Unit * step, targetPos)
+						end)
+					end
+					setStatus(("Status: Underground (%s)"):format(r))
+					task.wait()
+
+				else -- Fast
+					setNoclip(c, true)
 					local toT = bestPos - hrp.Position
 					if toT.Magnitude <= CFG.ArrivalRadius then
-						ST.collected[best] = os.clock() + CFG.CoinBlacklistTTL
+						ST.collected[best] = now + CFG.CoinBlacklistTTL
 					else
-						pcall(function() hrp.CFrame = hrp.CFrame + toT.Unit * math.min(toT.Magnitude, ST.farmSpeed * 0.05) end)
+						local step = math.min(toT.Magnitude, ST.farmSpeed * dt)
+						pcall(function()
+							hrp.AssemblyLinearVelocity = Vector3.zero
+							hrp.CFrame = CFrame.new(hrp.Position + toT.Unit * step, bestPos)
+						end)
 					end
-					task.wait(0.03)
+					setStatus(("Status: Fast (%s)"):format(r))
+					task.wait()
 				end
 			end
 		end)
